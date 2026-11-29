@@ -5,8 +5,7 @@ import Foundation
 struct TranslationJob: Codable, Sendable {
     var bookID: UUID
     var languageCode: String
-    var model: ClaudeModel
-    var sideBySide: Bool
+    var options: TranslationOptions
     var brief: TranslationBrief?
     /// True once the reader has approved the brief and the translation has begun.
     var approved = false
@@ -22,7 +21,8 @@ struct TranslationJob: Codable, Sendable {
     var result: UUID?
 
     var language: TranslationLanguage { TranslationLanguage.named(languageCode) ?? .turkish }
-    var cost: Double { usage.cost(model) }
+    var model: ClaudeModel { options.model }
+    var cost: Double { usage.dollars }
 
     var translations: [String: String] { drafts.merging(edits) { _, edit in edit } }
 }
@@ -94,16 +94,21 @@ final class TranslationCenter {
     // MARK: Running
 
     /// Starts on a book, or picks up its saved translation into the same language.
-    func begin(book: Book, language: TranslationLanguage, model: ClaudeModel, sideBySide: Bool) {
+    /// Once the translation has begun, the options that shape it stay as they were; whether the original is
+    /// kept beside it only affects the finished book, so that can still change.
+    func begin(book: Book, language: TranslationLanguage, options: TranslationOptions) {
         guard !isWorking else { return }
         guard let key = apiKey() else {
             phase = .failed(ClaudeClient.Failure.noKey.localizedDescription)
             return
         }
         var job = saved(for: book.id, language: language.code)
-            ?? TranslationJob(bookID: book.id, languageCode: language.code, model: model, sideBySide: sideBySide)
-        if !job.approved { job.model = model }
-        job.sideBySide = sideBySide
+            ?? TranslationJob(bookID: book.id, languageCode: language.code, options: options)
+        if job.approved {
+            job.options.sideBySide = options.sideBySide
+        } else {
+            job.options = options
+        }
         job.result = nil
         self.job = job
         bookTitle = book.title
@@ -131,6 +136,10 @@ final class TranslationCenter {
                     }
                     save()
                     activity.clear()
+                }
+                if self.job?.approved == false, self.job?.options.checkBrief == false {
+                    self.job?.approved = true
+                    save()
                 }
                 if self.job?.approved == true {
                     try await translate(book: book, key: key)
@@ -171,8 +180,10 @@ final class TranslationCenter {
     }
 
     private func translator(for book: Book, key: String) -> BookTranslator {
-        BookTranslator(client: ClaudeClient(key: key, model: job?.model ?? .opus), source: source!, book: book,
-                       language: job?.language ?? .turkish)
+        let options = job?.options ?? TranslationOptions()
+        return BookTranslator(client: ClaudeClient(key: key, model: options.model), source: source!, book: book,
+                              language: job?.language ?? .turkish, effort: options.effort,
+                              instructions: options.instructions)
     }
 
     private func finish(with error: Error) {
@@ -204,11 +215,12 @@ final class TranslationCenter {
         let translator = translator(for: book, key: key)
         let drafts = job?.drafts ?? [:]
         let declined = job?.declined ?? []
+        let edit = job?.options.edit ?? true
         try await withThrowingTaskGroup(of: Outcome.self) { group in
             var queue = pending.makeIterator()
             func add(_ chunk: [TranslationSegment]) {
                 group.addTask { try await Self.run(chunk, translator: translator, brief: brief,
-                                                   drafts: drafts, declined: declined) }
+                                                   drafts: drafts, declined: declined, edit: edit) }
             }
             // The first passage goes alone, so the book is cached before the others read it.
             if let first = queue.next() {
@@ -232,7 +244,7 @@ final class TranslationCenter {
         let output = folder.appending(path: "\(BookBuilder.sanitize(title)).epub")
         let translations = job.translations
         let language = job.language
-        let sideBySide = job.sideBySide
+        let sideBySide = job.options.sideBySide
         try await Task.detached {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try BookTranslator.build(source: sourceFile, translations: translations, title: title,
@@ -248,15 +260,15 @@ final class TranslationCenter {
                            + (left > 0 ? " · \(left) passage\(left == 1 ? "" : "s") left in the original" : ""))
     }
 
-    /// Translates one passage, then edits it.
+    /// Translates one passage, then (unless the reader turned editing off) edits it.
     private nonisolated static func run(_ chunk: [TranslationSegment], translator: BookTranslator,
                                         brief: TranslationBrief, drafts saved: [String: String],
-                                        declined: Set<String>) async throws -> Outcome {
+                                        declined: Set<String>, edit: Bool) async throws -> Outcome {
         let missing = chunk.filter { saved[$0.id] == nil && !declined.contains($0.id) }
         var first = BookTranslator.Result()
         if !missing.isEmpty { first = try await translator.translate(missing, brief: brief) }
         let drafts = saved.merging(first.translations) { _, new in new }
-        let edits = try await translator.review(chunk, drafts: drafts, brief: brief)
+        let edits = edit ? try await translator.review(chunk, drafts: drafts, brief: brief) : BookTranslator.Result()
         return Outcome(drafts: first, edits: edits, ids: chunk.map(\.id))
     }
 

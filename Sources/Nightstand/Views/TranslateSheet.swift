@@ -9,6 +9,10 @@ struct TranslateSheet: View {
     @AppStorage("translationLanguage") private var languageCode = TranslationLanguage.turkish.code
     @AppStorage("translationModel") private var modelID = ClaudeModel.opus.rawValue
     @AppStorage("translationSideBySide") private var sideBySide = false
+    @AppStorage("translationEffort") private var effortID = TranslationEffort.high.rawValue
+    @AppStorage("translationEdit") private var edit = true
+    @AppStorage("translationCheckBrief") private var checkBrief = true
+    @AppStorage("translationInstructions") private var instructions = ""
     @State private var source: TranslationSource?
     @State private var unreadable = false
     @State private var hasKey = APIKeyStore.hasKey
@@ -18,7 +22,11 @@ struct TranslateSheet: View {
     private var center: TranslationCenter { app.translations }
     private var book: Book? { app.store.book(bookID) }
     private var language: TranslationLanguage { TranslationLanguage.named(languageCode) ?? .turkish }
-    private var model: ClaudeModel { ClaudeModel(rawValue: modelID) ?? .opus }
+    private var options: TranslationOptions {
+        TranslationOptions(model: ClaudeModel(rawValue: modelID) ?? .opus,
+                           effort: TranslationEffort(rawValue: effortID) ?? .high, edit: edit,
+                           checkBrief: checkBrief, sideBySide: sideBySide, instructions: instructions)
+    }
     /// True when the translation in the center is this book's.
     private var isThisBook: Bool { center.job?.bookID == bookID && center.phase != .idle }
 
@@ -41,7 +49,7 @@ struct TranslateSheet: View {
             HStack { buttons }
                 .padding(14)
         }
-        .frame(width: 620, height: 660)
+        .frame(width: 640, height: 720)
         .task(id: bookID) {
             guard let book else { return }
             let file = app.store.fileURL(for: book)
@@ -146,29 +154,87 @@ struct TranslateSheet: View {
         return center.saved(for: bookID, language: languageCode).flatMap { $0.result == nil ? $0 : nil }
     }
 
+    /// True once a saved translation has begun: what shapes it stays as it was.
+    private var locked: Bool { saved?.approved == true }
+
+    /// "$15–$30", or "under $1" for a short book on a cheap model.
+    private func dollars(_ range: ClosedRange<Double>) -> String {
+        let low = Int(range.lowerBound.rounded()), high = Int(range.upperBound.rounded())
+        if range.upperBound < 1 { return "under $1" }
+        if low < 1 || low == high { return "up to $\(max(1, high))" }
+        return "$\(low)–$\(high)"
+    }
+
+    private func estimate(with model: ClaudeModel? = nil) -> String? {
+        guard let source else { return nil }
+        var options = saved.map { locked ? $0.options : options } ?? options
+        if let model { options.model = model }
+        return dollars(TranslationSource.estimate(characters: source.characters, options: options))
+    }
+
+    private func modelLabel(_ model: ClaudeModel) -> String {
+        let quality = switch model {
+        case .opus: "the best"
+        case .sonnet: "very good"
+        case .haiku: "good, and cheapest"
+        }
+        return "\(model.label): \(quality)" + (estimate(with: model).map { " · \($0)" } ?? "")
+    }
+
     private var setup: some View {
         Form {
             Section {
                 Picker("Translate into", selection: $languageCode) {
                     ForEach(TranslationLanguage.all) { Text($0.name).tag($0.code) }
                 }
-                Picker("Quality", selection: $modelID) {
-                    Text("Excellent: Claude Opus 5.5").tag(ClaudeModel.opus.rawValue)
-                    Text("Best: Claude Fable 5.2, about twice the cost").tag(ClaudeModel.fable.rawValue)
+                Picker("Model", selection: $modelID) {
+                    ForEach(ClaudeModel.allCases) { Text(modelLabel($0)).tag($0.rawValue) }
                 }
-                .disabled(saved?.approved == true)
-                Toggle("Keep the original after each paragraph", isOn: $sideBySide)
+                .disabled(locked)
             } footer: {
-                caption("Keeping the original puts each paragraph in the original language, in smaller grey type, after its translation: handy for learning the language.")
+                caption("Opus gives the most natural, faithful translation. Sonnet comes close for about half the cost. Haiku costs far less and suits simpler books, or reading a book you couldn't otherwise.")
+            }
+
+            Section("How It's Done") {
+                Picker("Thinking", selection: $effortID) {
+                    ForEach(TranslationEffort.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(locked)
+                Toggle("Edit each passage after translating", isOn: $edit)
+                    .disabled(locked)
+                Toggle("Let me check names and style first", isOn: $checkBrief)
+                    .disabled(locked)
+                Toggle("Keep the original after each paragraph", isOn: $sideBySide)
+            }
+            Section {
+                caption("Thinking: how long Claude weighs each passage before writing it. More catches more nuance and costs more. Editing: a second pass reads each passage beside the original, correcting slips and smoothing stiff phrasing; turning it off roughly halves the cost. Checking: Claude first drafts the title, names, terms and style for you to look over; turned off, it goes straight on with its draft. Keeping the original puts each paragraph in the original language after its translation, in smaller grey type: handy for learning the language.")
+            }
+
+            Section {
+                TextEditor(text: $instructions)
+                    .font(.body)
+                    .frame(minHeight: 64)
+                    .overlay(alignment: .topLeading) {
+                        if instructions.isEmpty {
+                            Text("For example: British spelling. Keep the swearing strong. It's for teenagers.")
+                                .foregroundStyle(.tertiary)
+                                .padding(.leading, 5)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .disabled(locked)
+            } header: {
+                Text("Instructions for the Translator")
+            } footer: {
+                caption("Optional. Anything you'd tell a human translator: who it's for, the tone, spelling, what to leave untranslated.")
             }
 
             Section("Cost") {
-                if let source {
-                    let range = TranslationSource.estimate(characters: source.characters, model: saved?.model ?? model)
+                if let source, let estimate = estimate() {
                     LabeledContent("Length", value: "About \((source.characters / 6).formatted()) words")
                     LabeledContent("Estimated cost") {
-                        Text(String(format: "$%.0f to $%.0f", max(1, range.lowerBound), max(1, range.upperBound)))
-                            .monospacedDigit()
+                        Text(estimate).monospacedDigit()
                     }
                 } else if unreadable {
                     Text("This book's text couldn't be read.")
@@ -183,7 +249,8 @@ struct TranslateSheet: View {
                     let done = Double(saved.done.count + saved.declined.count) / Double(max(1, source.segments.count))
                     Text("A translation into \(language.name) was started before: \(Int((done * 100).rounded()))% done, "
                          + String(format: "$%.2f spent. ", saved.cost)
-                         + "It carries on from there\(saved.approved ? ", with the same quality setting" : "").")
+                         + (locked ? "It carries on from there with \(saved.model.label) and the choices it began with."
+                                   : "It carries on from there."))
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Start Over Instead", role: .destructive) {
                         center.discardSaved(for: bookID, language: languageCode)
@@ -281,9 +348,9 @@ struct TranslateSheet: View {
 
     private func start() {
         guard let book else { return }
+        // Continuing a translation shown in the sheet keeps its own language and choices.
         let job = center.job?.bookID == bookID ? center.job : nil
-        center.begin(book: book, language: job?.language ?? language, model: job?.model ?? model,
-                     sideBySide: job?.sideBySide ?? sideBySide)
+        center.begin(book: book, language: job?.language ?? language, options: job?.options ?? options)
     }
 }
 

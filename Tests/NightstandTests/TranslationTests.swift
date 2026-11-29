@@ -178,13 +178,35 @@ final class TranslationTests: XCTestCase {
         XCTAssertEqual(chunks.flatMap { $0 }.map(\.id), segments.map(\.id))
     }
 
-    func testEstimateForANovelIsInTheExpectedRange() {
+    func testEstimateForANovelFollowsTheChoices() {
         // About 100,000 words.
-        let opus = TranslationSource.estimate(characters: 600_000, model: .opus)
-        let fable = TranslationSource.estimate(characters: 600_000, model: .fable)
-        XCTAssertGreaterThan(opus.lowerBound, 5)
-        XCTAssertLessThan(opus.upperBound, 40)
-        XCTAssertGreaterThan(fable.lowerBound, opus.lowerBound * 1.5)
+        func estimate(_ change: (inout TranslationOptions) -> Void = { _ in }) -> Double {
+            var options = TranslationOptions()
+            change(&options)
+            return TranslationSource.estimate(characters: 600_000, options: options).upperBound
+        }
+        let opus = estimate()
+        XCTAssertGreaterThan(opus, 8)
+        XCTAssertLessThan(opus, 40)
+        XCTAssertEqual(estimate { $0.model = .sonnet }, opus / 2, accuracy: 0.01)
+        XCTAssertLessThan(estimate { $0.model = .haiku }, opus / 6)
+        XCTAssertLessThan(estimate { $0.edit = false }, opus * 0.75)
+        XCTAssertLessThan(estimate { $0.effort = .low }, opus * 0.9)
+        // A short story on Haiku stays on its cheaper price.
+        XCTAssertLessThan(TranslationSource.estimate(characters: 40_000, options: TranslationOptions(model: .haiku)).upperBound, 0.2)
+    }
+
+    func testHaikuCostsMoreForLongRequestsAndOldModelsReadAsOpus() throws {
+        let short = TokenUsage(input: 50_000, output: 10_000)
+        let long = TokenUsage(input: 50_000, cacheRead: 100_000, output: 10_000)
+        // Dollars: 50,000 input and 10,000 output tokens under 100,000 in all at $0.10 and $0.50 a million.
+        XCTAssertEqual(ClaudeModel.haiku.cost(of: short), 0.010, accuracy: 1e-9)
+        // Over 100,000: $0.50 and $2.50 a million, and cache reads a tenth of the input price.
+        XCTAssertEqual(ClaudeModel.haiku.cost(of: long), 0.025 + 0.005 + 0.025, accuracy: 1e-9)
+        // Opus: $4 and $20 a million, cache reads $0.20.
+        XCTAssertEqual(ClaudeModel.opus.cost(of: long), 0.2 + 0.02 + 0.2, accuracy: 1e-9)
+        XCTAssertEqual(try JSONDecoder().decode([ClaudeModel].self, from: Data(#"["claude-fable-5-2","claude-sonnet-5-5"]"#.utf8)),
+                       [.opus, .sonnet])
     }
 
     func testBriefDecodesFromClaudesJSON() throws {
@@ -214,10 +236,22 @@ final class TranslationTests: XCTestCase {
         XCTAssertEqual(reply.text, "Merhaba")
         XCTAssertEqual(reply.usage.output, 200)
         XCTAssertEqual(reply.usage.cacheWrite, 1000)
+        XCTAssertEqual(reply.usage.dollars, ClaudeModel.opus.cost(of: reply.usage), accuracy: 1e-12)
+        XCTAssertGreaterThan(reply.usage.dollars, 0)
+
+        // Haiku has no fallback, and asking for one would be rejected.
+        FakeAnthropic.handler = { request, json in
+            XCTAssertNil(json["fallbacks"])
+            XCTAssertNil(request.value(forHTTPHeaderField: "anthropic-beta"))
+            XCTAssertEqual((json["output_config"] as? [String: Any])?["effort"] as? String, "low")
+            return FakeAnthropic.stream("Selam")
+        }
+        let haiku = try await ClaudeClient(key: "test-key", model: .haiku).send(system: [], user: "Hi", effort: "low")
+        XCTAssertEqual(haiku.text, "Selam")
     }
 
     func testClientReportsRefusalsBadKeysAndRetriesBusyServers() async throws {
-        let client = ClaudeClient(key: "k", model: .fable)
+        let client = ClaudeClient(key: "k", model: .sonnet)
         FakeAnthropic.handler = { _, _ in FakeAnthropic.stream("", stop: "refusal") }
         do { _ = try await client.send(system: [], user: "x"); XCTFail("expected a refusal") } catch {
             XCTAssertEqual(error as? ClaudeClient.Failure, .refused)
@@ -321,7 +355,7 @@ final class TranslationTests: XCTestCase {
 
         let center = TranslationCenter(store: store, activity: activity)
         center.apiKey = { "test-key" }
-        center.begin(book: original, language: .turkish, model: .opus, sideBySide: false)
+        center.begin(book: original, language: .turkish, options: TranslationOptions())
         try await wait { center.phase == .reviewingBrief }
         XCTAssertEqual(center.job?.brief?.title, "Kitap")
         center.job?.brief?.title = "Kitap Adı"
@@ -355,6 +389,38 @@ final class TranslationTests: XCTestCase {
         // The book is cached once and read back by every later request.
         let systems = FakeAnthropic.requests.compactMap { $0["system"] as? [[String: Any]] }
         XCTAssertTrue(systems.allSatisfy { $0[1]["cache_control"] != nil && ($0[1]["text"] as? String)?.contains("It was late.") == true })
+    }
+
+    @MainActor
+    func testSkipsTheBriefCheckAndEditingAndPassesOnInstructions() async throws {
+        FakeAnthropic.handler = Self.fakeClaude
+        let activity = ActivityCenter()
+        let store = LibraryStore(root: work.appending(path: "Library"), activity: activity)
+        await store.importFiles([try makeEPUB()])
+        let original = try XCTUnwrap(store.books.first)
+
+        let center = TranslationCenter(store: store, activity: activity)
+        center.apiKey = { "test-key" }
+        var options = TranslationOptions(model: .sonnet, effort: .medium)
+        options.edit = false
+        options.checkBrief = false
+        options.instructions = "Use British spelling."
+        center.begin(book: original, language: .turkish, options: options)
+        try await wait { if case .finished = center.phase { true } else { false } }
+
+        let requests = FakeAnthropic.requests
+        XCTAssertFalse(requests.contains { FakeAnthropic.userText($0).contains("Edit the drafts") }, "no editing pass")
+        XCTAssertTrue(requests.allSatisfy { $0["model"] as? String == "claude-sonnet-5-5" })
+        XCTAssertTrue(requests.allSatisfy { ($0["output_config"] as? [String: Any])?["effort"] as? String == "medium" })
+        // The instructions shape the brief and go with every passage.
+        XCTAssertTrue(FakeAnthropic.userText(requests[0]).contains("Use British spelling."))
+        let passages = requests.dropFirst().compactMap { $0["system"] as? [[String: Any]] }
+        XCTAssertFalse(passages.isEmpty)
+        XCTAssertTrue(passages.allSatisfy { ($0.last?["text"] as? String)?.contains("Use British spelling.") == true })
+
+        let translated = try XCTUnwrap(store.books.first { $0.id == center.job?.result })
+        let one = String(decoding: try EPUBReader.entry("OEBPS/one.xhtml", in: store.fileURL(for: translated)), as: UTF8.self)
+        XCTAssertTrue(one.contains("TR It was <em>late</em>."), one)
     }
 
     @MainActor

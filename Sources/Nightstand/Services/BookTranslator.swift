@@ -56,6 +56,46 @@ struct TranslationLanguage: Identifiable, Hashable, Sendable {
     }
 }
 
+// MARK: - Options
+
+/// How long Claude thinks before writing: more thought, better choices, more cost.
+enum TranslationEffort: String, Codable, CaseIterable, Identifiable, Sendable {
+    case low, medium, high
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .low: "Quick"
+        case .medium: "Balanced"
+        case .high: "Thorough"
+        }
+    }
+
+    /// Roughly how many tokens of thinking go with each token of the passage, for the estimate.
+    var thinking: Double {
+        switch self {
+        case .low: 0.1
+        case .medium: 0.3
+        case .high: 0.6
+        }
+    }
+}
+
+/// The choices made before a translation starts.
+struct TranslationOptions: Codable, Hashable, Sendable {
+    var model: ClaudeModel = .opus
+    var effort: TranslationEffort = .high
+    /// Whether each passage is edited against the original after it is translated.
+    var edit = true
+    /// Whether the brief waits for the reader to check it, rather than being used as Claude drafts it.
+    var checkBrief = true
+    /// Whether each paragraph is followed by the original, in smaller grey type.
+    var sideBySide = false
+    /// Anything the reader wants the translator to know, in their own words.
+    var instructions = ""
+}
+
 // MARK: - The brief
 
 /// What the translation must keep the same throughout: the title, the voice, names and terms, and how
@@ -463,18 +503,26 @@ struct TranslationSource: Sendable {
     }
 
     /// A rough range for what translating and editing the book will cost, in US dollars.
-    static func estimate(characters: Int, model: ClaudeModel) -> ClosedRange<Double> {
+    static func estimate(characters: Int, options: TranslationOptions) -> ClosedRange<Double> {
+        let model = options.model
+        let thinking = options.effort.thinking
         let tokens = Double(characters) / 3.6
-        let requests = Double(max(1, characters / 14_000)) * 2
+        let passages = Double(max(1, characters / 14_000))
+        let passage = tokens / passages
+        // The book (or, for a very long one, a window of it) and the brief go with every request.
         let context = min(tokens, Double(contextLimit) / 3.6) + 4000
-        var usage = TokenUsage()
-        usage.cacheWrite = Int(context * 2)
-        usage.cacheRead = Int(context * requests)
-        // Each passage once to translate, then with its draft (about 1.6 times as long) to edit.
-        usage.input = Int(tokens * 3.6)
-        // The translation, the editor's changes, and the thinking behind both.
-        usage.output = Int(tokens * 3)
-        let cost = usage.cost(model)
+
+        // Reading the book to draft the brief, and caching it again when the translation starts.
+        var cost = model.cost(of: TokenUsage(cacheWrite: Int(context), output: Int(6000 + context * thinking * 0.1)))
+        cost += model.cost(of: TokenUsage(cacheWrite: Int(context)))
+        // Each passage: translated text runs about 1.6 times the original's tokens, plus the thinking.
+        cost += model.cost(of: TokenUsage(input: Int(passage), cacheRead: Int(context),
+                                          output: Int(passage * (1.6 + thinking)))) * passages
+        if options.edit {
+            // The original with its draft, and the editor's changes.
+            cost += model.cost(of: TokenUsage(input: Int(passage * 2.6), cacheRead: Int(context),
+                                              output: Int(passage * (0.4 + thinking)))) * passages
+        }
         return (cost * 0.7)...(cost * 1.4)
     }
 }
@@ -567,6 +615,14 @@ struct BookTranslator: Sendable {
     let source: TranslationSource
     let book: Book
     let language: TranslationLanguage
+    var effort: TranslationEffort = .high
+    /// The reader's own instructions for the translator.
+    var instructions = ""
+
+    private var wishes: String? {
+        let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
 
     private var sourceLanguage: String { TranslationLanguage.sourceName(book.language) ?? "its original language" }
 
@@ -593,7 +649,7 @@ struct BookTranslator: Sendable {
             of \(language.name) books for punctuation, dialogue and numbers.
 
             Follow the brief below in every passage, so names, terms and forms of address stay the same \
-            throughout the book.
+            throughout the book.\(wishes.map { "\n\nThe reader has asked for this, which comes first:\n\($0)" } ?? "")
 
             # Brief
 
@@ -631,8 +687,10 @@ struct BookTranslator: Sendable {
         \(language.name) form (often unchanged for names; say when one should be adapted or transliterated) \
         and a note where it helps. Include everything important, up to about 150 entries.
         - address: \(formal)
+        \(wishes.map { "\nThe reader has asked for this; let it shape the brief:\n\($0)" } ?? "")
         """
         let reply = try await client.send(system: system(around: nil, brief: nil), user: request,
+                                          effort: effort.rawValue,
                                           schema: TranslationBrief.schema)
         guard let data = reply.text.data(using: .utf8),
               let brief = try? JSONDecoder().decode(TranslationBrief.self, from: data) else {
@@ -678,7 +736,8 @@ struct BookTranslator: Sendable {
 
             \(Self.render(segments))
             """
-            let reply = try await client.send(system: system(around: segments.first, brief: brief), user: request)
+            let reply = try await client.send(system: system(around: segments.first, brief: brief), user: request,
+                                              effort: effort.rawValue)
             result.usage = reply.usage
             let found = Self.parse(reply.text)
             var retry: [TranslationSegment] = []
@@ -697,7 +756,8 @@ struct BookTranslator: Sendable {
 
                 \(Self.render(retry))
                 """
-                let again = try await client.send(system: system(around: retry.first, brief: brief), user: request)
+                let again = try await client.send(system: system(around: retry.first, brief: brief), user: request,
+                                                  effort: effort.rawValue)
                 result.usage = result.usage + again.usage
                 let second = Self.parse(again.text)
                 for segment in retry {
@@ -745,7 +805,8 @@ struct BookTranslator: Sendable {
 
             \(pairs.joined(separator: "\n\n"))
             """
-            let reply = try await client.send(system: system(around: segments.first, brief: brief), user: request)
+            let reply = try await client.send(system: system(around: segments.first, brief: brief), user: request,
+                                              effort: effort.rawValue)
             result.usage = reply.usage
             for segment in segments {
                 if let text = Self.parse(reply.text)[segment.id], TranslationText.isValid(text, tags: segment.tags) {

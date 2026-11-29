@@ -38,42 +38,82 @@ enum APIKeyStore {
     }
 }
 
-/// The Claude models a book can be translated with, and what they cost per million tokens.
+/// The Claude models a book can be translated with, from the best to the cheapest, and what they cost.
 enum ClaudeModel: String, Codable, CaseIterable, Identifiable, Sendable {
     case opus = "claude-opus-5-5"
-    case fable = "claude-fable-5-2"
+    case sonnet = "claude-sonnet-5-5"
+    case haiku = "claude-haiku-5-5"
 
     var id: String { rawValue }
+
+    /// A model saved by an earlier version that is no longer offered reads as Opus.
+    init(from decoder: Decoder) throws {
+        self = ClaudeModel(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .opus
+    }
 
     var label: String {
         switch self {
         case .opus: "Claude Opus 5.5"
-        case .fable: "Claude Fable 5.2"
+        case .sonnet: "Claude Sonnet 5.5"
+        case .haiku: "Claude Haiku 5.5"
         }
     }
 
-    var inputPrice: Double { self == .fable ? 8 : 4 }
-    var outputPrice: Double { self == .fable ? 40 : 20 }
-    /// Writing to the five-minute cache costs 1.25 times the input price.
-    var cacheWritePrice: Double { inputPrice * 1.25 }
-    var cacheReadPrice: Double { 0.20 }
+    /// Whether Anthropic can re-run a request another model declined. Haiku has no fallback, and the
+    /// request is rejected if it asks for one.
+    var hasFallback: Bool { self != .haiku }
+
+    /// US dollars per million tokens of input and output. Haiku costs more once a request is over
+    /// 100,000 tokens, as one carrying a whole book usually is.
+    func prices(promptTokens: Int) -> (input: Double, output: Double) {
+        switch self {
+        case .opus: (4, 20)
+        case .sonnet: (2, 10)
+        case .haiku: promptTokens > 100_000 ? (0.50, 2.50) : (0.10, 0.50)
+        }
+    }
+
+    /// What one request cost. Writing to the five-minute cache costs 1.25 times the input price; reading
+    /// from it a twentieth (Opus, Sonnet) or a tenth (Haiku).
+    func cost(of usage: TokenUsage) -> Double {
+        let prompt = usage.input + usage.cacheWrite + usage.cacheRead
+        let (input, output) = prices(promptTokens: prompt)
+        let read = input * (self == .haiku ? 0.1 : 0.05)
+        return (Double(usage.input) * input + Double(usage.cacheWrite) * input * 1.25
+            + Double(usage.cacheRead) * read + Double(usage.output) * output) / 1_000_000
+    }
 }
 
-/// Tokens used by requests, so the cost so far can be shown.
+/// Tokens used by requests, and what they cost, so the cost so far can be shown.
 struct TokenUsage: Codable, Hashable, Sendable {
     var input = 0
     var cacheWrite = 0
     var cacheRead = 0
     var output = 0
+    /// US dollars, worked out for each request as it finishes, since a request's price can depend on its size.
+    var dollars: Double = 0
+
+    init(input: Int = 0, cacheWrite: Int = 0, cacheRead: Int = 0, output: Int = 0, dollars: Double = 0) {
+        self.input = input
+        self.cacheWrite = cacheWrite
+        self.cacheRead = cacheRead
+        self.output = output
+        self.dollars = dollars
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        input = try container.decodeIfPresent(Int.self, forKey: .input) ?? 0
+        cacheWrite = try container.decodeIfPresent(Int.self, forKey: .cacheWrite) ?? 0
+        cacheRead = try container.decodeIfPresent(Int.self, forKey: .cacheRead) ?? 0
+        output = try container.decodeIfPresent(Int.self, forKey: .output) ?? 0
+        dollars = try container.decodeIfPresent(Double.self, forKey: .dollars) ?? 0
+    }
 
     static func + (a: TokenUsage, b: TokenUsage) -> TokenUsage {
         TokenUsage(input: a.input + b.input, cacheWrite: a.cacheWrite + b.cacheWrite,
-                   cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output)
-    }
-
-    func cost(_ model: ClaudeModel) -> Double {
-        (Double(input) * model.inputPrice + Double(cacheWrite) * model.cacheWritePrice
-            + Double(cacheRead) * model.cacheReadPrice + Double(output) * model.outputPrice) / 1_000_000
+                   cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output,
+                   dollars: a.dollars + b.dollars)
     }
 }
 
@@ -121,8 +161,6 @@ struct ClaudeClient: Sendable {
             "model": model.rawValue,
             "max_tokens": maxTokens,
             "stream": true,
-            // If a safety check declines the request, Anthropic re-runs it on the model it recommends.
-            "fallbacks": "default",
             "system": system.map { block -> [String: Any] in
                 var entry: [String: Any] = ["type": "text", "text": block.text]
                 if block.cached { entry["cache_control"] = ["type": "ephemeral"] }
@@ -130,6 +168,8 @@ struct ClaudeClient: Sendable {
             },
             "messages": [["role": "user", "content": user]],
         ]
+        // If a safety check declines the request, Anthropic re-runs it on the model it recommends.
+        if model.hasFallback { body["fallbacks"] = "default" }
         var outputConfig: [String: Any] = ["effort": effort]
         if let schema { outputConfig["format"] = ["type": "json_schema", "schema": schema] }
         body["output_config"] = outputConfig
@@ -182,7 +222,9 @@ struct ClaudeClient: Sendable {
         request.httpBody = payload
         request.timeoutInterval = 600
         headers(&request)
-        request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
+        if model.hasFallback {
+            request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
+        }
 
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -245,7 +287,9 @@ struct ClaudeClient: Sendable {
         case "refusal": throw Failure.refused
         case "max_tokens": throw Failure.truncated
         case nil: throw Retry(message: "The reply from Anthropic stopped part way.", after: nil)
-        default: return Reply(text: text, usage: usage)
+        default:
+            usage.dollars = model.cost(of: usage)
+            return Reply(text: text, usage: usage)
         }
     }
 
