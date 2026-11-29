@@ -55,6 +55,7 @@ final class AppModel {
     let devices: DeviceManager
     let settings = AppSettings()
     let updater: Updater
+    let translations: TranslationCenter
 
     var sidebar: SidebarItem? = .home
     var showQuickFind = false
@@ -65,6 +66,8 @@ final class AppModel {
     var lookingUp: Book?
     /// The book whose own formatting is being set.
     var formattingBook: BookID?
+    /// The book whose translation sheet is open.
+    var translatingBook: BookID?
     /// The shelf being made or changed.
     var editingShelf: Shelf?
     var cleanUp: CleanUpSession?
@@ -89,6 +92,7 @@ final class AppModel {
         store = LibraryStore(activity: activity)
         devices = DeviceManager(activity: activity)
         updater = Updater(activity: activity)
+        translations = TranslationCenter(store: store, activity: activity)
         devices.onConnect = { [weak self] device in
             guard let self, device.kind == .kobo else { return }
             Task {

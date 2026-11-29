@@ -81,6 +81,12 @@ struct NightstandApp: App {
                 }
                 .keyboardShortcut("l")
                 .disabled(app.selection.count != 1)
+                Button("Translate Book…") {
+                    if let id = app.selection.first { app.translatingBook = BookID(id: id) }
+                }
+                .disabled(app.selection.count != 1 || app.selection.first.flatMap(app.store.book).map {
+                    !$0.hasFile || !$0.format.isEPUBBased
+                } ?? true)
                 Button(app.selection.isEmpty ? "Fill In Missing Details for All Books" : "Fill In Missing Details Online") {
                     app.fetchDetails(for: app.selection.isEmpty ? Set(app.store.books.map(\.id)) : app.selection,
                                      onlyMissing: app.selection.count != 1)

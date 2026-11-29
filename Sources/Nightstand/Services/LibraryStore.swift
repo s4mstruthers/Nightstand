@@ -517,6 +517,30 @@ final class LibraryStore {
                        detail: notes.isEmpty ? nil : notes.joined(separator: " · "))
     }
 
+    /// Adds a translated EPUB as a book of its own, with the original's details and cover, its title in the
+    /// new language and a tag naming the language.
+    func addTranslation(_ file: URL, of original: Book, title: String,
+                        language: TranslationLanguage) async throws -> Book {
+        var metadata = EPUBMetadata()
+        metadata.title = title
+        metadata.authors = original.authors
+        metadata.series = original.series
+        metadata.seriesIndex = original.seriesIndex
+        metadata.tags = original.tags.contains(language.native) ? original.tags : original.tags + [language.native]
+        metadata.publisher = original.publisher
+        metadata.language = language.code
+        metadata.summary = original.summary
+        metadata.published = original.published
+        let cover = original.hasCover ? coverURL(for: original) : nil
+        let destination = booksFolder
+        let book = try await Task.detached(priority: .userInitiated) {
+            try Ingest.ingest(file: file, booksFolder: destination, metadata: metadata, cover: cover)
+        }.value
+        withAnimation(.snappy) { books.insert(book, at: 0) }
+        scheduleSave()
+        return book
+    }
+
     // MARK: Exporting
 
     func export(_ ids: Set<UUID>, to folder: URL, options: FormatOptions) async {

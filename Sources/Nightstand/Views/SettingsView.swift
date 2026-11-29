@@ -11,6 +11,8 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             AssistantSettings()
                 .tabItem { Label("AI Assistants", systemImage: "sparkles") }
+            TranslationSettings()
+                .tabItem { Label("Translation", systemImage: "character.book.closed") }
         }
         .frame(width: 520)
     }
@@ -443,5 +445,68 @@ private struct AssistantSettings: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// The Anthropic API key used to translate books.
+struct TranslationSettings: View {
+    @State private var key = ""
+    @State private var saved = APIKeyStore.hasKey
+    @State private var checking = false
+    @State private var problem: String?
+
+    var body: some View {
+        Form {
+            Section {
+                Text("Nightstand translates books with Claude, Anthropic's AI, through your own Anthropic API account. You pay Anthropic for what each translation uses: Nightstand shows an estimate before you start and the cost as it goes.")
+                    .fixedSize(horizontal: false, vertical: true)
+            } footer: {
+                caption("Create a key in the Claude Console at platform.claude.com. It is kept in your Mac's keychain, and only sent to Anthropic.")
+            }
+
+            Section {
+                if saved {
+                    LabeledContent("Anthropic API key") {
+                        Label("Saved", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    }
+                }
+                SecureField(saved ? "Replace with a new key" : "API key", text: $key, prompt: Text("sk-ant-…"))
+                HStack {
+                    if saved {
+                        Button("Remove Key", role: .destructive) {
+                            APIKeyStore.save("")
+                            saved = false
+                            problem = nil
+                        }
+                    }
+                    Spacer()
+                    if checking { ProgressView().controlSize(.small) }
+                    Button("Save Key") { saveKey() }
+                        .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || checking)
+                }
+            } header: {
+                Text("API Key")
+            } footer: {
+                if let problem { caption(problem) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func saveKey() {
+        let candidate = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        checking = true
+        problem = nil
+        Task {
+            do {
+                try await ClaudeClient(key: candidate, model: .opus).check()
+                saved = APIKeyStore.save(candidate)
+                key = ""
+                if !saved { problem = "The key couldn't be saved in the keychain." }
+            } catch {
+                problem = error.localizedDescription
+            }
+            checking = false
+        }
     }
 }

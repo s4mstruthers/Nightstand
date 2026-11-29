@@ -94,6 +94,9 @@ struct ContentView: View {
         .sheet(item: $app.formattingBook) { book in
             BookFormattingSheet(bookID: book.id)
         }
+        .sheet(item: $app.translatingBook) { book in
+            TranslateSheet(bookID: book.id)
+        }
         .sheet(item: $app.lookingUp) { book in
             LookupSheet(book: book)
         }

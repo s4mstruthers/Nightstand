@@ -20,6 +20,11 @@ read, and send books to your e-reader — without the clutter.
   every change first.
 - **Look up details online** — search Open Library and Google Books for a book and choose which details and
   cover to take. Runs only when you ask.
+- **Translate books** — translate an EPUB into Turkish or 28 other languages with Claude, using your own Anthropic
+  API key. Claude reads the whole book and drafts the title, names, terms, style and how characters address each
+  other (sen or siz, tu or vous) for you to check, then translates and edits it passage by passage. Formatting and
+  the table of contents are kept, and the translation is added as a new book. You see an estimate before you start
+  and the cost as it goes, and a stopped translation carries on where it left off.
 - **Import from Goodreads** — fills in ratings, read status, dates read, reviews and shelves for books you
   already have, from your Goodreads library export.
 

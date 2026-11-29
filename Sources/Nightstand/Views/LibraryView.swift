@@ -415,6 +415,9 @@ struct BookMenu: View {
                    systemImage: "textformat.size") {
                 app.formattingBook = BookID(id: single.id)
             }
+            Button("Translate…", systemImage: "character.book.closed") {
+                app.translatingBook = BookID(id: single.id)
+            }
         }
         Divider()
         Button("Show in Finder", systemImage: "folder") { app.reveal(ids) }
