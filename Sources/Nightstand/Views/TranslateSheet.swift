@@ -167,9 +167,10 @@ struct TranslateSheet: View {
 
     private func estimate(with model: ClaudeModel? = nil) -> String? {
         guard let source else { return nil }
-        var options = saved.map { locked ? $0.options : options } ?? options
-        if let model { options.model = model }
-        return dollars(TranslationSource.estimate(characters: source.characters, options: options))
+        // A translation already under way is costed with the choices it began with.
+        var chosen = locked ? (saved?.options ?? options) : options
+        if let model { chosen.model = model }
+        return dollars(TranslationSource.estimate(characters: source.characters, options: chosen))
     }
 
     private func modelLabel(_ model: ClaudeModel) -> String {
