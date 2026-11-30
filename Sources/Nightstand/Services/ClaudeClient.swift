@@ -73,6 +73,14 @@ enum ClaudeModel: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// The longest book, in tokens, that goes whole with every passage. Each request reads the book back
+    /// from the cache, so beyond this a long stretch around the passage costs less. Haiku's price goes up
+    /// fivefold for a request over 100,000 tokens, so its requests are kept under that.
+    var wholeBookTokens: Int { self == .haiku ? 64_000 : 200_000 }
+
+    /// How much of a longer book goes with each passage, in tokens.
+    var stretchTokens: Int { self == .haiku ? 64_000 : 120_000 }
+
     /// What one request cost. Writing to the five-minute cache costs 1.25 times the input price; reading
     /// from it a twentieth (Opus, Sonnet) or a tenth (Haiku).
     func cost(of usage: TokenUsage) -> Double {
@@ -90,14 +98,21 @@ struct TokenUsage: Codable, Hashable, Sendable {
     var cacheWrite = 0
     var cacheRead = 0
     var output = 0
+    /// How much of `output` was thinking, where Anthropic says, and how many requests these tokens are from:
+    /// kept with a translation so its cost can be understood afterwards.
+    var thinking = 0
+    var requests = 0
     /// US dollars, worked out for each request as it finishes, since a request's price can depend on its size.
     var dollars: Double = 0
 
-    init(input: Int = 0, cacheWrite: Int = 0, cacheRead: Int = 0, output: Int = 0, dollars: Double = 0) {
+    init(input: Int = 0, cacheWrite: Int = 0, cacheRead: Int = 0, output: Int = 0, thinking: Int = 0,
+         requests: Int = 0, dollars: Double = 0) {
         self.input = input
         self.cacheWrite = cacheWrite
         self.cacheRead = cacheRead
         self.output = output
+        self.thinking = thinking
+        self.requests = requests
         self.dollars = dollars
     }
 
@@ -107,12 +122,15 @@ struct TokenUsage: Codable, Hashable, Sendable {
         cacheWrite = try container.decodeIfPresent(Int.self, forKey: .cacheWrite) ?? 0
         cacheRead = try container.decodeIfPresent(Int.self, forKey: .cacheRead) ?? 0
         output = try container.decodeIfPresent(Int.self, forKey: .output) ?? 0
+        thinking = try container.decodeIfPresent(Int.self, forKey: .thinking) ?? 0
+        requests = try container.decodeIfPresent(Int.self, forKey: .requests) ?? 0
         dollars = try container.decodeIfPresent(Double.self, forKey: .dollars) ?? 0
     }
 
     static func + (a: TokenUsage, b: TokenUsage) -> TokenUsage {
         TokenUsage(input: a.input + b.input, cacheWrite: a.cacheWrite + b.cacheWrite,
                    cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output,
+                   thinking: a.thinking + b.thinking, requests: a.requests + b.requests,
                    dollars: a.dollars + b.dollars)
     }
 }
@@ -155,7 +173,7 @@ struct ClaudeClient: Sendable {
 
     /// Sends one request and returns the text of the reply. Busy and rate-limited responses are retried.
     /// `schema` asks for JSON matching it.
-    func send(system: [SystemBlock], user: String, maxTokens: Int = 64000, effort: String = "high",
+    func send(system: [SystemBlock], user: String, maxTokens: Int = 64000, effort: String = "medium",
               schema: [String: Any]? = nil) async throws -> Reply {
         var body: [String: Any] = [
             "model": model.rawValue,
@@ -201,6 +219,23 @@ struct ClaudeClient: Sendable {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403 { throw Failure.invalidKey }
         guard status == 200 else { throw Failure.server(Self.message(in: data) ?? "Anthropic replied with error \(status).") }
+    }
+
+    /// How many tokens this model counts in a text. Counting is free.
+    func countTokens(in text: String) async throws -> Int {
+        var request = URLRequest(url: endpoint.appending(path: "v1/messages/count_tokens"))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": model.rawValue,
+            "messages": [["role": "user", "content": text]],
+        ] as [String: Any])
+        headers(&request)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tokens = json["input_tokens"] as? Int
+        else { throw Failure.server(Self.message(in: data) ?? "Anthropic replied with error \(status).") }
+        return tokens
     }
 
     // MARK: Streaming
@@ -288,6 +323,7 @@ struct ClaudeClient: Sendable {
         case "max_tokens": throw Failure.truncated
         case nil: throw Retry(message: "The reply from Anthropic stopped part way.", after: nil)
         default:
+            usage.requests = 1
             usage.dollars = model.cost(of: usage)
             return Reply(text: text, usage: usage)
         }
@@ -300,6 +336,9 @@ struct ClaudeClient: Sendable {
         usage.cacheWrite = max(usage.cacheWrite, value("cache_creation_input_tokens"))
         usage.cacheRead = max(usage.cacheRead, value("cache_read_input_tokens"))
         usage.output = max(usage.output, value("output_tokens"))
+        if let details = found["output_tokens_details"] as? [String: Any], let thinking = details["thinking_tokens"] as? Int {
+            usage.thinking = max(usage.thinking, thinking)
+        }
     }
 
     private static func message(in data: Data) -> String? {

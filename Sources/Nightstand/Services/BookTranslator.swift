@@ -72,12 +72,14 @@ enum TranslationEffort: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Roughly how many tokens of thinking go with each token of the passage, for the estimate.
+    /// Roughly how many tokens of thinking go with each token of the passage in each request, for the
+    /// estimate. Balanced and Thorough are measured (two real translations of the same chapters with
+    /// Haiku 5.5 in November 2026); Quick is a guess.
     var thinking: Double {
         switch self {
         case .low: 0.1
         case .medium: 0.3
-        case .high: 0.6
+        case .high: 1.5
         }
     }
 }
@@ -85,7 +87,9 @@ enum TranslationEffort: String, Codable, CaseIterable, Identifiable, Sendable {
 /// The choices made before a translation starts.
 struct TranslationOptions: Codable, Hashable, Sendable {
     var model: ClaudeModel = .opus
-    var effort: TranslationEffort = .high
+    /// Balanced by default: in two real translations of the same chapters it cost less than half of
+    /// Thorough and read no worse.
+    var effort: TranslationEffort = .medium
     /// Whether each passage is edited against the original after it is translated.
     var edit = true
     /// Whether the brief waits for the reader to check it, rather than being used as Claude drafts it.
@@ -175,6 +179,8 @@ struct TranslationSegment: Codable, Hashable, Sendable {
     /// How many numbered tags it has. A translation must use each exactly once.
     var tags: Int
     var plain: String
+    /// True when the whole segment is one link, as an entry on a contents page is.
+    var link = false
 }
 
 /// Finds the text in an XHTML chapter, turns it into segments, and puts translations back.
@@ -319,7 +325,10 @@ enum TranslationText {
             switch target {
             case .element(let element):
                 let (fragment, tags) = encode(element)
-                return TranslationSegment(id: id, source: fragment, tags: tags.count, plain: plain(of: element))
+                let link = tags.count == 1 && name(tags[0].shell) == "a" && fragment.hasPrefix("<t1>")
+                    && fragment.hasSuffix("</t1>")
+                return TranslationSegment(id: id, source: fragment, tags: tags.count, plain: plain(of: element),
+                                          link: link)
             case .text(let node):
                 let text = plain(of: node)
                 return TranslationSegment(id: id, source: escape(text), tags: 0, plain: text)
@@ -338,9 +347,10 @@ enum TranslationText {
         return try? XMLElement(xmlString: "<s>\(cleaned)</s>")
     }
 
-    /// True when a translated fragment is well formed and uses each of the segment's tags exactly once.
-    static func isValid(_ fragment: String, tags count: Int) -> Bool {
-        guard let wrapper = wrapper(for: fragment) else { return false }
+    /// The numbered tags a translated fragment uses, out of the segment's `count`. Nil when the fragment
+    /// isn't well formed, uses a tag twice, or uses one the segment doesn't have.
+    static func tagsUsed(in fragment: String, of count: Int) -> Set<Int>? {
+        guard let wrapper = wrapper(for: fragment) else { return nil }
         var seen = Set<Int>()
         func walk(_ element: XMLElement) -> Bool {
             for child in element.elementChildren {
@@ -350,7 +360,28 @@ enum TranslationText {
             }
             return true
         }
-        return walk(wrapper) && seen.count == count
+        return walk(wrapper) ? seen : nil
+    }
+
+    /// True when a translated fragment is well formed and uses each of the segment's tags exactly once.
+    static func isValid(_ fragment: String, tags count: Int) -> Bool {
+        tagsUsed(in: fragment, of: count)?.count == count
+    }
+
+    /// How well a translation keeps a segment's tags.
+    enum Fit: Comparable {
+        /// Not well formed, a tag twice or made up, or a line break, image or anchor gone.
+        case broken
+        /// Only formatting around words (italics, a decorative first letter, a link) is gone.
+        case loose
+        case exact
+    }
+
+    static func fit(_ fragment: String, to segment: TranslationSegment) -> Fit {
+        guard let used = tagsUsed(in: fragment, of: segment.tags) else { return .broken }
+        if used.count == segment.tags { return .exact }
+        let gone = Set(1...max(1, segment.tags)).subtracting(used)
+        return gone.contains { segment.source.contains("<t\($0)/>") } ? .broken : .loose
     }
 
     /// Turns a translated fragment back into nodes, with the original elements in place of the numbered tags.
@@ -438,11 +469,18 @@ struct TranslationSource: Sendable {
     var text: String
     /// Where each segment starts in `text`, in UTF-16 units.
     var offsets: [String: Int]
+    /// Entries of the contents that repeat a heading, by id, with the id of the segment whose translation
+    /// they take. They aren't sent to Claude, so a chapter has one name in the contents and on its page.
+    var same: [String: String] = [:]
+    /// Tokens for each UTF-16 unit of the text, as the chosen model counts them.
+    var density = 0.3
+    /// How much of the text goes with each passage, in UTF-16 units. Nil when the whole book does.
+    var stretch: Int?
 
-    var characters: Int { segments.reduce(0) { $0 + $1.source.count } }
+    var characters: Int { segments.reduce(0) { $0 + (same[$1.id] == nil ? $1.source.count : 0) } }
 
-    /// Books longer than this (about 650,000 tokens) are given to Claude in overlapping windows.
-    static let contextLimit = 2_400_000
+    /// The most of a book Claude is given at once, in tokens: its models read up to a million.
+    static let mostTokens = 900_000
 
     static func load(_ epub: URL) throws -> TranslationSource {
         let extracted = try ExtractedEPUB(extracting: epub)
@@ -467,29 +505,104 @@ struct TranslationSource: Sendable {
             segments += found
         }
         if let ncx = extracted.ncxURL, let data = try? Data(contentsOf: ncx) {
-            segments += NCXText.segments(in: data)
+            // The contents are translated last, with the end of the book.
+            for segment in NCXText.segments(in: data) {
+                offsets[segment.id] = length
+                segments.append(segment)
+            }
         }
-        return TranslationSource(segments: segments, text: chapters.joined(separator: "\n\n\n"), offsets: offsets)
+        return TranslationSource(segments: segments, text: chapters.joined(separator: "\n\n\n"), offsets: offsets,
+                                 same: repeats(in: segments))
     }
 
-    /// The text given to Claude with a passage: the whole book, or for a very long book a window around
-    /// the passage. Windows start at fixed places so neighbouring passages share one and it stays cached.
+    /// Entries of the contents (in the NCX, or links on a contents page) whose text is the same as another
+    /// segment's, usually the chapter's heading.
+    static func repeats(in segments: [TranslationSegment]) -> [String: String] {
+        func key(_ segment: TranslationSegment) -> String { segment.plain.lowercased() }
+        func isEntry(_ segment: TranslationSegment) -> Bool { segment.link || segment.id.hasPrefix("toc-") }
+        var first: [String: TranslationSegment] = [:]
+        for segment in segments where !segment.id.hasPrefix("toc-") {
+            if let found = first[key(segment)], !found.link || segment.link { continue }
+            first[key(segment)] = segment
+        }
+        var same: [String: String] = [:]
+        for segment in segments where isEntry(segment) {
+            if let found = first[key(segment)], found.id != segment.id { same[segment.id] = found.id }
+        }
+        return same
+    }
+
+    /// The translations with the repeated entries of the contents filled in from the segments they repeat.
+    func resolved(_ translations: [String: String]) -> [String: String] {
+        var all = translations
+        for segment in segments {
+            guard let other = same[segment.id], let translation = translations[other] else { continue }
+            let text = TranslationText.escape(TranslationText.plainText(of: translation))
+            all[segment.id] = segment.tags == 1 ? "<t1>\(text)</t1>" : text
+        }
+        return all
+    }
+
+    /// A guess at the tokens in each UTF-16 unit of a text, for when Anthropic can't be asked: about one
+    /// for every three letters in the Latin alphabet, and one a letter otherwise, which errs on the high side.
+    static func guessDensity(of text: String) -> Double {
+        let letters = text.unicodeScalars.prefix(20_000).filter { $0.properties.isAlphabetic }
+        let latin = letters.filter { $0.value < 0x250 }.count
+        return latin * 2 >= letters.count ? 0.33 : 1
+    }
+
+    /// A piece from the middle of the book, to count the tokens in.
+    var sample: String {
+        let all = text as NSString
+        let length = min(all.length, 200_000)
+        return all.substring(with: all.rangeOfComposedCharacterSequences(
+            for: NSRange(location: (all.length - length) / 2, length: length)))
+    }
+
+    /// Chooses how much of the book goes with each passage: all of it when it is short enough for the
+    /// model, and otherwise a long stretch around the passage.
+    mutating func fit(to model: ClaudeModel, density: Double) {
+        self.density = max(density, 0.05)
+        let tokens = Double((text as NSString).length) * self.density
+        stretch = tokens > Double(model.wholeBookTokens) ? max(2000, Int(Double(model.stretchTokens) / self.density)) : nil
+    }
+
+    /// Which stretch of the book a segment is translated with. Passages with the same one share a cache.
+    func stretchIndex(of segment: TranslationSegment?) -> Int {
+        guard let stretch else { return 0 }
+        return (segment.flatMap { offsets[$0.id] } ?? 0) / (stretch / 2)
+    }
+
+    /// The text given to Claude with a passage: the whole book, or for a long book the stretch around the
+    /// passage, with at least a quarter of it before the passage and a quarter after. Stretches start at
+    /// fixed places, so neighbouring passages share one and it stays cached.
     func context(around segment: TranslationSegment?) -> String {
         let all = text as NSString
-        guard all.length > Self.contextLimit else { return text }
-        let step = Self.contextLimit / 4
-        let offset = segment.flatMap { offsets[$0.id] } ?? 0
-        let start = max(0, (offset / step - 1) * step)
-        let length = min(all.length - start, Self.contextLimit)
-        return all.substring(with: NSRange(location: start, length: length))
+        guard let stretch, all.length > stretch else { return text }
+        let start = max(0, min(stretchIndex(of: segment) * (stretch / 2) - stretch / 4, all.length - stretch))
+        return all.substring(with: all.rangeOfComposedCharacterSequences(
+            for: NSRange(location: start, length: stretch)))
     }
 
-    /// Passages of whole segments, each up to about `limit` characters, in reading order.
-    func chunks(limit: Int = 14_000) -> [[TranslationSegment]] {
+    /// The book as Claude reads it to draft the brief: all of it, up to what a model can take in.
+    var overview: String {
+        let all = text as NSString
+        let most = Int(Double(Self.mostTokens) / density)
+        guard all.length > most else { return text }
+        return all.substring(with: all.rangeOfComposedCharacterSequences(for: NSRange(location: 0, length: most)))
+    }
+
+    /// Tokens of the original in a passage: about 14,000 characters of English.
+    static let passageTokens = 4200.0
+
+    /// Passages of whole segments, in reading order, each up to about `limit` characters: by default as
+    /// many as make a passage's tokens, which is fewer in a script that takes more tokens a character.
+    func chunks(limit: Int? = nil) -> [[TranslationSegment]] {
+        let limit = limit ?? Int(Self.passageTokens / density)
         var chunks: [[TranslationSegment]] = []
         var current: [TranslationSegment] = []
         var size = 0
-        for segment in segments {
+        for segment in segments where same[segment.id] == nil {
             if !current.isEmpty, size + segment.source.count > limit {
                 chunks.append(current)
                 current = []
@@ -503,23 +616,31 @@ struct TranslationSource: Sendable {
     }
 
     /// A rough range for what translating and editing the book will cost, in US dollars.
-    static func estimate(characters: Int, options: TranslationOptions) -> ClosedRange<Double> {
+    static func estimate(characters: Int, options: TranslationOptions, density: Double = 0.3) -> ClosedRange<Double> {
         let model = options.model
         let thinking = options.effort.thinking
-        let tokens = Double(characters) / 3.6
-        let passages = Double(max(1, characters / 14_000))
+        let tokens = Double(characters) * density
+        let passages = max(1, (tokens / passageTokens).rounded(.up))
         let passage = tokens / passages
-        // The book (or, for a very long one, a window of it) and the brief go with every request.
-        let context = min(tokens, Double(contextLimit) / 3.6) + 4000
+        // All of a shorter book goes with every request, and a long stretch of a longer one. Each stretch
+        // is half new, so there are two for every stretch's length of book.
+        let whole = tokens <= Double(model.wholeBookTokens)
+        let book = whole ? tokens : Double(model.stretchTokens)
+        let stretches = whole ? 1 : (tokens / (book / 2)).rounded(.up)
+        let context = book + 4000
 
-        // Reading the book to draft the brief, and caching it again when the translation starts.
-        var cost = model.cost(of: TokenUsage(cacheWrite: Int(context), output: Int(6000 + context * thinking * 0.1)))
-        cost += model.cost(of: TokenUsage(cacheWrite: Int(context)))
-        // Each passage: translated text runs about 1.6 times the original's tokens, plus the thinking.
+        // Reading the book to draft the brief.
+        var cost = model.cost(of: TokenUsage(input: Int(min(tokens, Double(mostTokens))),
+                                             output: Int(10_000 + 11_000 * thinking)))
+        // Putting each stretch in the cache, once.
+        cost += model.cost(of: TokenUsage(cacheWrite: Int(context))) * stretches
+        // Each passage: translated text ran about 1.8 times the original's tokens in the measured runs
+        // (English into Turkish), plus the thinking.
         cost += model.cost(of: TokenUsage(input: Int(passage), cacheRead: Int(context),
-                                          output: Int(passage * (1.6 + thinking)))) * passages
+                                          output: Int(passage * (1.8 + thinking)))) * passages
         if options.edit {
-            // The original with its draft, and the editor's changes.
+            // The original with its draft, and the editor's changes, which varied a great deal between
+            // the measured runs.
             cost += model.cost(of: TokenUsage(input: Int(passage * 2.6), cacheRead: Int(context),
                                               output: Int(passage * (0.4 + thinking)))) * passages
         }
@@ -615,7 +736,7 @@ struct BookTranslator: Sendable {
     let source: TranslationSource
     let book: Book
     let language: TranslationLanguage
-    var effort: TranslationEffort = .high
+    var effort: TranslationEffort = .medium
     /// The reader's own instructions for the translator.
     var instructions = ""
 
@@ -626,16 +747,24 @@ struct BookTranslator: Sendable {
 
     private var sourceLanguage: String { TranslationLanguage.sourceName(book.language) ?? "its original language" }
 
-    private func system(around segment: TranslationSegment?, brief: TranslationBrief?) -> [ClaudeClient.SystemBlock] {
+    /// The system prompt. Without a brief it is for drafting one: the whole book, read once, so it isn't
+    /// put in the cache. With one it is for a passage: the book (or the stretch of it around `anchor`) and
+    /// the brief are cached, and every request for passages nearby reads them back at a fraction of the price.
+    private func system(around anchor: TranslationSegment?, brief: TranslationBrief?) -> [ClaudeClient.SystemBlock] {
         let author = book.authors.isEmpty ? "" : " by \(book.authors.joined(separator: ", "))"
+        let whole = brief == nil || source.stretch == nil
+        let given = whole
+            ? "The original text follows, so you can keep the whole book in mind as you work:"
+            : "A long stretch of the original text, around the passages you will be given, follows, so you can keep in mind"
         var blocks = [
             ClaudeClient.SystemBlock(text: """
             You are translating a book, “\(book.title)”\(author), from \(sourceLanguage) into \(language.name): \
-            the complete book, for people who will read it as an ebook in \(language.name). The full original \
-            text follows, so you can keep the whole book in mind as you work: who is speaking, what has been set \
-            up, how each character talks, and what a phrase will come to mean later.
+            the complete book, for people who will read it as an ebook in \(language.name). \(given) who is \
+            speaking, what has been set up, how each character talks, and what a phrase will come to mean \
+            later.\(whole ? "" : " The brief covers the rest of the book.")
             """),
-            ClaudeClient.SystemBlock(text: "<book>\n\(source.context(around: segment))\n</book>", cached: true),
+            ClaudeClient.SystemBlock(text: "<book>\n\(brief == nil ? source.overview : source.context(around: anchor))\n</book>",
+                                     cached: brief != nil),
         ]
         if let brief {
             blocks.append(ClaudeClient.SystemBlock(text: """
@@ -657,11 +786,13 @@ struct BookTranslator: Sendable {
 
             # Format
 
-            The text comes in segments such as <segment id="d3-12">…</segment>. A segment is one paragraph, \
-            heading or similar piece of a page. Inside a segment, tags such as <t1>…</t1> mark formatting such \
-            as italics or links, and tags such as <t2/> mark things such as line breaks or images. Keep every \
-            tag, exactly once, around the words it belongs to in your translation, moving it wherever \
-            \(language.name) word order needs. Write & as &amp; and < as &lt;.
+            The text comes as numbered segments such as <p7>…</p7>. A segment is one paragraph, heading or \
+            similar piece of a page. Inside a segment, tags such as <t1>…</t1> mark formatting such as italics \
+            or links, and tags such as <t2/> mark things such as line breaks or images. Keep every tag, exactly \
+            once, around the words it belongs to in your translation, moving it wherever \(language.name) word \
+            order needs. Where the words a tag is around have no counterpart of their own in \(language.name) \
+            (emphasis that falls on a suffix, a decorative first letter), keep the tag around the nearest \
+            word or letter that carries its sense. Write & as &amp; and < as &lt;.
             """, cached: true))
         }
         return blocks
@@ -685,7 +816,8 @@ struct BookTranslator: Sendable {
         - terms: names of people, places and organisations, invented words, titles and ranks, recurring \
         phrases and anything else that must be rendered the same way every time, each with its \
         \(language.name) form (often unchanged for names; say when one should be adapted or transliterated) \
-        and a note where it helps. Include everything important, up to about 150 entries.
+        and a note where it helps: for a person, whether they are a man or a woman where \(language.name) \
+        grammar needs to know. Include everything important, up to about 150 entries.
         - address: \(formal)
         \(wishes.map { "\nThe reader has asked for this; let it shape the brief:\n\($0)" } ?? "")
         """
@@ -708,61 +840,113 @@ struct BookTranslator: Sendable {
         var usage = TokenUsage()
     }
 
+    /// The segments of a request, numbered from one. Short numbered tags rather than the segments' own
+    /// ids, because Claude writes each one back and every token it writes is paid for.
     static func render(_ segments: [TranslationSegment]) -> String {
-        segments.map { "<segment id=\"\($0.id)\">\($0.source)</segment>" }.joined(separator: "\n\n")
+        segments.enumerated().map { "<p\($0 + 1)>\($1.source)</p\($0 + 1)>" }.joined(separator: "\n\n")
     }
 
-    /// The segments in a reply, by id.
-    static func parse(_ reply: String) -> [String: String] {
-        let pattern = try! NSRegularExpression(pattern: "<segment id=\"([^\"]+)\">(.*?)</segment>",
-                                               options: [.dotMatchesLineSeparators])
+    /// The segments in a reply, by the id of the segment each number stands for.
+    static func parse(_ reply: String, for segments: [TranslationSegment]) -> [String: String] {
+        let pattern = try! NSRegularExpression(pattern: "<p([0-9]+)>(.*?)</p\\1>", options: [.dotMatchesLineSeparators])
         let text = reply as NSString
         var found: [String: String] = [:]
         for match in pattern.matches(in: reply, range: NSRange(location: 0, length: text.length)) {
-            found[text.substring(with: match.range(at: 1))] = text.substring(with: match.range(at: 2))
+            guard let number = Int(text.substring(with: match.range(at: 1))), segments.indices.contains(number - 1)
+            else { continue }
+            found[segments[number - 1].id] = text.substring(with: match.range(at: 2))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return found
     }
 
+    /// How long a passage's translations are beside their originals, as a whole.
+    static func usualLength(of translations: [String: String], in segments: [TranslationSegment]) -> Double? {
+        var source = 0, translated = 0
+        for segment in segments {
+            guard let text = translations[segment.id] else { continue }
+            source += segment.plain.count
+            translated += TranslationText.plainText(of: text).count
+        }
+        return source > 0 && translated > 0 ? Double(translated) / Double(source) : nil
+    }
+
+    /// False when a translation is empty, or so much longer or shorter beside its original than the
+    /// passage's are as a whole (`usual`) that it is probably another segment's. In two real translations
+    /// every segment in its right place was between 0.7 and 1.4 times the usual, so half and double leave room.
+    static func isPlausible(_ text: String, for segment: TranslationSegment, usual: Double) -> Bool {
+        let length = TranslationText.plainText(of: text).count
+        if length == 0 { return false }
+        guard segment.plain.count >= 25 else { return true }
+        return (0.5...2.0).contains(Double(length) / Double(segment.plain.count) / usual)
+    }
+
+    /// The part of a passage whose translations look as if they sit under the wrong numbers. Claude
+    /// sometimes joins two segments into one, and every segment after them then moves up a number. From
+    /// the first implausible translation to the last, all are suspect: short ones in between give nothing
+    /// away but have moved with the rest.
+    static func misplaced(_ translations: [String: String], in segments: [TranslationSegment]) -> ClosedRange<Int>? {
+        guard let usual = usualLength(of: translations, in: segments) else { return nil }
+        let odd = segments.indices.filter { index in
+            translations[segments[index].id].map { !isPlausible($0, for: segments[index], usual: usual) } ?? false
+        }
+        guard let first = odd.first, let last = odd.last else { return nil }
+        // The segments at each end of the part that moved can happen to be about the right length, so one
+        // more is taken each side; and when the reply ran out of segments before the end, nothing after
+        // the first of them found its way back to its own number.
+        let cutShort = segments.last.map { translations[$0.id] == nil } ?? false
+        return max(0, first - 1)...(cutShort ? segments.count - 1 : min(segments.count - 1, last + 1))
+    }
+
+    /// What Claude is asked for with a passage's segments. Saying how many there are helps it keep count.
+    private func order(_ segments: [TranslationSegment]) -> String {
+        """
+        Translate these segments into \(language.name): there are \(segments.count), numbered 1 to \(segments.count). \
+        Reply with every segment translated under its own number, in the same format, each number exactly \
+        once, and nothing else. Never join two segments or split one, however short.
+        """
+    }
+
     /// Translates a passage. A passage Claude declines or that runs too long is split and tried in halves,
-    /// so only what Claude won't translate stays in the original.
-    func translate(_ segments: [TranslationSegment], brief: TranslationBrief) async throws -> Result {
+    /// so only what Claude won't translate stays in the original. `anchor` is the passage's first segment:
+    /// every request for the passage is given the same stretch of the book, so all of them read one cache.
+    func translate(_ segments: [TranslationSegment], brief: TranslationBrief,
+                   anchor: TranslationSegment? = nil) async throws -> Result {
+        let anchor = anchor ?? segments.first
         var result = Result()
         do {
-            let request = """
-            Translate these segments into \(language.name). Reply with every segment translated, in the same \
-            format, each id exactly once, and nothing else.
-
-            \(Self.render(segments))
-            """
-            let reply = try await client.send(system: system(around: segments.first, brief: brief), user: request,
+            let reply = try await client.send(system: system(around: anchor, brief: brief),
+                                              user: "\(order(segments))\n\n\(Self.render(segments))",
                                               effort: effort.rawValue)
             result.usage = reply.usage
-            let found = Self.parse(reply.text)
+            let found = Self.parse(reply.text, for: segments)
+            let suspect = Self.misplaced(found, in: segments)
             var retry: [TranslationSegment] = []
-            for segment in segments {
-                if let text = found[segment.id], TranslationText.isValid(text, tags: segment.tags) {
+            var moved = Set<String>()
+            for (index, segment) in segments.enumerated() {
+                // A translation that only lost some italics is kept: asking again costs a whole request
+                // and rarely brings them back, and the editor puts them back if it can.
+                if suspect?.contains(index) == true {
+                    moved.insert(segment.id)
+                    retry.append(segment)
+                } else if let text = found[segment.id], TranslationText.fit(text, to: segment) != .broken {
                     result.translations[segment.id] = text
                 } else {
                     retry.append(segment)
                 }
             }
-            // Missing segments, or ones whose tags went astray, get one more try on their own.
+            // Missing segments, ones whose tags are broken and ones that look as if they sit under the
+            // wrong numbers get one more try on their own.
             if !retry.isEmpty {
-                let request = """
-                Translate these segments into \(language.name). Reply with every segment translated, in the same \
-                format, each id exactly once, and nothing else. Keep every numbered tag exactly once.
-
-                \(Self.render(retry))
-                """
-                let again = try await client.send(system: system(around: retry.first, brief: brief), user: request,
+                let again = try await client.send(system: system(around: anchor, brief: brief),
+                                                  user: "\(order(retry)) Keep every numbered tag exactly once.\n\n\(Self.render(retry))",
                                                   effort: effort.rawValue)
                 result.usage = result.usage + again.usage
-                let second = Self.parse(again.text)
+                let second = Self.parse(again.text, for: retry)
                 for segment in retry {
                     // A second attempt with a tag astray is still kept: the text matters more than a tag.
-                    if let text = second[segment.id] ?? found[segment.id] {
+                    // A first attempt that may be another segment's text is not.
+                    if let text = second[segment.id] ?? (moved.contains(segment.id) ? nil : found[segment.id]) {
                         result.translations[segment.id] = text
                     } else {
                         result.declined.insert(segment.id)
@@ -775,8 +959,8 @@ struct BookTranslator: Sendable {
                 return result
             }
             let half = segments.count / 2
-            let first = try await translate(Array(segments[..<half]), brief: brief)
-            let second = try await translate(Array(segments[half...]), brief: brief)
+            let first = try await translate(Array(segments[..<half]), brief: brief, anchor: anchor)
+            let second = try await translate(Array(segments[half...]), brief: brief, anchor: anchor)
             result.translations = first.translations.merging(second.translations) { a, _ in a }
             result.declined = first.declined.union(second.declined)
             result.usage = result.usage + first.usage + second.usage
@@ -785,31 +969,40 @@ struct BookTranslator: Sendable {
     }
 
     /// Edits a passage's draft against the original. Returns only the segments the editor changed.
-    func review(_ segments: [TranslationSegment], drafts: [String: String], brief: TranslationBrief) async throws -> Result {
-        let pairs = segments.compactMap { segment -> String? in
-            guard let draft = drafts[segment.id] else { return nil }
-            return "<original id=\"\(segment.id)\">\(segment.source)</original>\n<draft id=\"\(segment.id)\">\(draft)</draft>"
-        }
+    func review(_ segments: [TranslationSegment], drafts: [String: String], brief: TranslationBrief,
+                anchor: TranslationSegment? = nil) async throws -> Result {
+        let anchor = anchor ?? segments.first
+        let drafted = segments.filter { drafts[$0.id] != nil }
         var result = Result()
-        guard !pairs.isEmpty else { return result }
+        guard !drafted.isEmpty else { return result }
         do {
+            let pairs = drafted.enumerated().map { index, segment in
+                "<o\(index + 1)>\(segment.source)</o\(index + 1)>\n<d\(index + 1)>\(drafts[segment.id] ?? "")</d\(index + 1)>"
+            }
             let request = """
-            Below is the original of each segment of a passage and a draft translation of it into \
-            \(language.name). Edit the drafts as a careful editor fluent in both languages, who knows the whole \
-            book: correct mistranslations, omissions and anything that departs from the brief, and make anything \
-            stiff, literal or unidiomatic read naturally to a native reader, while staying true to the \
-            original. Leave what is already good alone.
+            Below, each segment of a passage is given as its original, such as <o7>…</o7>, and a draft \
+            translation of it into \(language.name), <d7>…</d7>. Edit the drafts as a careful editor fluent in \
+            both languages, who knows the whole book: correct mistranslations, omissions and anything that \
+            departs from the brief, and make anything stiff, literal or unidiomatic read naturally to a native \
+            reader, while staying true to the original. Where a draft has lost one of its original's numbered \
+            tags, put it back. Leave what is already good alone.
 
-            Reply with only the segments you changed, each one complete, as <segment id="…">…</segment>, and \
-            nothing else. If nothing needs changing, reply with <unchanged/>.
+            Reply with only the segments you changed, each one complete, under its number, such as \
+            <p7>…</p7>, and nothing else. If nothing needs changing, reply with <unchanged/>.
 
             \(pairs.joined(separator: "\n\n"))
             """
-            let reply = try await client.send(system: system(around: segments.first, brief: brief), user: request,
+            let reply = try await client.send(system: system(around: anchor, brief: brief), user: request,
                                               effort: effort.rawValue)
             result.usage = reply.usage
-            for segment in segments {
-                if let text = Self.parse(reply.text)[segment.id], TranslationText.isValid(text, tags: segment.tags) {
+            let found = Self.parse(reply.text, for: drafted)
+            let usual = Self.usualLength(of: drafts, in: drafted) ?? 1
+            for segment in drafted {
+                // An edit is taken unless it keeps the tags worse than the draft did, or looks as if it
+                // belongs to another segment.
+                if let text = found[segment.id], let draft = drafts[segment.id],
+                   TranslationText.fit(text, to: segment) >= max(.loose, TranslationText.fit(draft, to: segment)),
+                   Self.isPlausible(text, for: segment, usual: usual) {
                     result.translations[segment.id] = text
                 }
             }
@@ -817,8 +1010,8 @@ struct BookTranslator: Sendable {
             // The draft stands; a long passage is edited in halves.
             guard failure == .truncated, segments.count > 1 else { return result }
             let half = segments.count / 2
-            let first = try await review(Array(segments[..<half]), drafts: drafts, brief: brief)
-            let second = try await review(Array(segments[half...]), drafts: drafts, brief: brief)
+            let first = try await review(Array(segments[..<half]), drafts: drafts, brief: brief, anchor: anchor)
+            let second = try await review(Array(segments[half...]), drafts: drafts, brief: brief, anchor: anchor)
             result.translations = first.translations.merging(second.translations) { a, _ in a }
             result.usage = first.usage + second.usage
         }

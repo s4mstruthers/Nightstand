@@ -17,6 +17,8 @@ struct TranslationJob: Codable, Sendable {
     /// Segments Claude declined, left in the original language.
     var declined: Set<String> = []
     var usage = TokenUsage()
+    /// Tokens for each character of the book, as the model counts them, measured when the job starts.
+    var density: Double?
     /// The translated book, once it is in the library.
     var result: UUID?
 
@@ -120,8 +122,20 @@ final class TranslationCenter {
         work = Task {
             do {
                 phase = .reading
-                let source = try await Task.detached { try TranslationSource.load(file) }.value
+                var source = try await Task.detached { try TranslationSource.load(file) }.value
                 guard !source.segments.isEmpty else { throw ClaudeClient.Failure.server("This book has no text to translate.") }
+                // How much of the book goes with each passage depends on its length in tokens, which
+                // Anthropic counts for free. Without an answer, a guess on the high side.
+                let model = self.job?.options.model ?? .opus
+                if self.job?.density == nil {
+                    let sample = source.sample
+                    let counted = try? await ClaudeClient(key: key, model: model).countTokens(in: sample)
+                    try Task.checkCancellation()
+                    self.job?.density = counted.map { Double($0) / Double(max(1, (sample as NSString).length)) }
+                        ?? TranslationSource.guessDensity(of: sample)
+                    save()
+                }
+                source.fit(to: model, density: self.job?.density ?? 0.3)
                 self.source = source
                 characters = source.characters
                 let translator = translator(for: book, key: key)
@@ -213,24 +227,45 @@ final class TranslationCenter {
         showProgress()
 
         let translator = translator(for: book, key: key)
-        let drafts = job?.drafts ?? [:]
-        let declined = job?.declined ?? []
         let edit = job?.options.edit ?? true
-        try await withThrowingTaskGroup(of: Outcome.self) { group in
-            var queue = pending.makeIterator()
-            func add(_ chunk: [TranslationSegment]) {
-                group.addTask { try await Self.run(chunk, translator: translator, brief: brief,
-                                                   drafts: drafts, declined: declined, edit: edit) }
+        // Passages given the same stretch of the book share a cache, so they are taken together.
+        var groups: [[[TranslationSegment]]] = []
+        for chunk in pending {
+            if let last = groups.last?.last, source.stretchIndex(of: last.first) == source.stretchIndex(of: chunk.first) {
+                groups[groups.count - 1].append(chunk)
+            } else {
+                groups.append([chunk])
             }
-            // The first passage goes alone, so the book is cached before the others read it.
-            if let first = queue.next() {
-                add(first)
-                if let outcome = try await group.next() { record(outcome) }
-            }
-            for _ in 0..<3 { if let next = queue.next() { add(next) } }
-            while let outcome = try await group.next() {
+        }
+        for together in groups {
+            // A request can only read what an earlier one has finished putting in the cache, so the first
+            // request for each stretch goes alone; requests started together would each pay to write it.
+            var rest = together[...]
+            while let chunk = rest.first {
+                let missing = chunk.filter { job?.drafts[$0.id] == nil && job?.declined.contains($0.id) != true }
+                if !missing.isEmpty {
+                    keep(try await translator.translate(missing, brief: brief, anchor: chunk.first))
+                    break
+                }
+                rest.removeFirst()
+                let outcome = try await Self.run(chunk, translator: translator, brief: brief, drafts: job?.drafts ?? [:],
+                                                 declined: job?.declined ?? [], edit: edit)
                 record(outcome)
-                if let next = queue.next() { add(next) }
+                if outcome.edits.usage != TokenUsage() { break }
+            }
+            let drafts = job?.drafts ?? [:]
+            let declined = job?.declined ?? []
+            try await withThrowingTaskGroup(of: Outcome.self) { group in
+                var queue = rest.makeIterator()
+                func add(_ chunk: [TranslationSegment]) {
+                    group.addTask { try await Self.run(chunk, translator: translator, brief: brief,
+                                                       drafts: drafts, declined: declined, edit: edit) }
+                }
+                for _ in 0..<3 { if let next = queue.next() { add(next) } }
+                while let outcome = try await group.next() {
+                    record(outcome)
+                    if let next = queue.next() { add(next) }
+                }
             }
         }
 
@@ -242,7 +277,7 @@ final class TranslationCenter {
         let folder = FileManager.default.temporaryDirectory.appending(path: "nightstand-translation-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let output = folder.appending(path: "\(BookBuilder.sanitize(title)).epub")
-        let translations = job.translations
+        let translations = source.resolved(job.translations)
         let language = job.language
         let sideBySide = job.options.sideBySide
         try await Task.detached {
@@ -266,10 +301,22 @@ final class TranslationCenter {
                                         declined: Set<String>, edit: Bool) async throws -> Outcome {
         let missing = chunk.filter { saved[$0.id] == nil && !declined.contains($0.id) }
         var first = BookTranslator.Result()
-        if !missing.isEmpty { first = try await translator.translate(missing, brief: brief) }
+        if !missing.isEmpty { first = try await translator.translate(missing, brief: brief, anchor: chunk.first) }
         let drafts = saved.merging(first.translations) { _, new in new }
-        let edits = edit ? try await translator.review(chunk, drafts: drafts, brief: brief) : BookTranslator.Result()
+        let edits = edit ? try await translator.review(chunk, drafts: drafts, brief: brief, anchor: chunk.first)
+            : BookTranslator.Result()
         return Outcome(drafts: first, edits: edits, ids: chunk.map(\.id))
+    }
+
+    /// Keeps a passage's first translation, before it has been edited.
+    private func keep(_ drafts: BookTranslator.Result) {
+        guard var job else { return }
+        job.drafts.merge(drafts.translations) { _, new in new }
+        job.declined.formUnion(drafts.declined)
+        job.usage = job.usage + drafts.usage
+        self.job = job
+        save()
+        showProgress()
     }
 
     private func record(_ outcome: Outcome) {

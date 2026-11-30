@@ -9,7 +9,7 @@ struct TranslateSheet: View {
     @AppStorage("translationLanguage") private var languageCode = TranslationLanguage.turkish.code
     @AppStorage("translationModel") private var modelID = ClaudeModel.opus.rawValue
     @AppStorage("translationSideBySide") private var sideBySide = false
-    @AppStorage("translationEffort") private var effortID = TranslationEffort.high.rawValue
+    @AppStorage("translationEffort") private var effortID = TranslationEffort.medium.rawValue
     @AppStorage("translationEdit") private var edit = true
     @AppStorage("translationCheckBrief") private var checkBrief = true
     @AppStorage("translationInstructions") private var instructions = ""
@@ -24,7 +24,7 @@ struct TranslateSheet: View {
     private var language: TranslationLanguage { TranslationLanguage.named(languageCode) ?? .turkish }
     private var options: TranslationOptions {
         TranslationOptions(model: ClaudeModel(rawValue: modelID) ?? .opus,
-                           effort: TranslationEffort(rawValue: effortID) ?? .high, edit: edit,
+                           effort: TranslationEffort(rawValue: effortID) ?? .medium, edit: edit,
                            checkBrief: checkBrief, sideBySide: sideBySide, instructions: instructions)
     }
     /// True when the translation in the center is this book's.
@@ -170,7 +170,8 @@ struct TranslateSheet: View {
         // A translation already under way is costed with the choices it began with.
         var chosen = locked ? (saved?.options ?? options) : options
         if let model { chosen.model = model }
-        return dollars(TranslationSource.estimate(characters: source.characters, options: chosen))
+        return dollars(TranslationSource.estimate(characters: source.characters, options: chosen,
+                                                  density: saved?.density ?? TranslationSource.guessDensity(of: source.sample)))
     }
 
     private func modelLabel(_ model: ClaudeModel) -> String {
@@ -209,7 +210,7 @@ struct TranslateSheet: View {
                 Toggle("Keep the original after each paragraph", isOn: $sideBySide)
             }
             Section {
-                caption("Thinking: how long Claude weighs each passage before writing it. More catches more nuance and costs more. Editing: a second pass reads each passage beside the original, correcting slips and smoothing stiff phrasing; turning it off roughly halves the cost. Checking: Claude first drafts the title, names, terms and style for you to look over; turned off, it goes straight on with its draft. Keeping the original puts each paragraph in the original language after its translation, in smaller grey type: handy for learning the language.")
+                caption("Thinking: how long Claude weighs each passage before writing it. More can catch more nuance and costs more: Thorough can cost twice what Balanced does. Editing: a second pass reads each passage beside the original, correcting slips and smoothing stiff phrasing; turning it off saves about a third. Checking: Claude first drafts the title, names, terms and style for you to look over; turned off, it goes straight on with its draft. Keeping the original puts each paragraph in the original language after its translation, in smaller grey type: handy for learning the language.")
             }
 
             Section {

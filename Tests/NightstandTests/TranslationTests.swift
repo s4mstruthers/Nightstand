@@ -11,6 +11,9 @@ final class FakeAnthropic: URLProtocol {
 
     nonisolated(unsafe) static var handler: ((URLRequest, [String: Any]) -> Response)?
     nonisolated(unsafe) static var requests: [[String: Any]] = []
+    /// What a request to count tokens is answered with. Those requests aren't kept in `requests`.
+    nonisolated(unsafe) static var tokens = 30
+    nonisolated(unsafe) static var counted = 0
     private static let lock = NSLock()
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "api.anthropic.com" }
@@ -29,11 +32,13 @@ final class FakeAnthropic: URLProtocol {
             stream.close()
         }
         let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        let counting = request.url?.path.hasSuffix("count_tokens") == true
         Self.lock.lock()
-        Self.requests.append(json)
+        if counting { Self.counted += 1 } else { Self.requests.append(json) }
         let handler = Self.handler
         Self.lock.unlock()
-        let response = handler?(request, json) ?? Response(status: 500, body: "{}")
+        let response = counting ? Response(body: #"{"input_tokens":\#(Self.tokens)}"#)
+            : handler?(request, json) ?? Response(status: 500, body: "{}")
         let http = HTTPURLResponse(url: request.url!, statusCode: response.status, httpVersion: "HTTP/1.1",
                                    headerFields: response.headers)!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
@@ -80,6 +85,8 @@ final class TranslationTests: XCTestCase {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         URLProtocol.registerClass(FakeAnthropic.self)
         FakeAnthropic.requests = []
+        FakeAnthropic.tokens = 30
+        FakeAnthropic.counted = 0
     }
 
     override func tearDown() {
@@ -136,6 +143,13 @@ final class TranslationTests: XCTestCase {
         XCTAssertFalse(TranslationText.isValid("<t1>a</t1><t1>b</t1>", tags: 1), "a tag is used twice")
         XCTAssertFalse(TranslationText.isValid("<t1>a</t1><t3/>", tags: 1), "a tag is made up")
         XCTAssertFalse(TranslationText.isValid("<t1>a", tags: 1), "not well formed")
+
+        // Losing italics is put up with; losing a line break, or making a mess of the tags, is not.
+        let segment = TranslationSegment(id: "d0-0", source: "It <t1>is</t1> so.<t2/>Yes.", tags: 2, plain: "")
+        XCTAssertEqual(TranslationText.fit("<t1>Öyle</t1>.<t2/>Evet.", to: segment), .exact)
+        XCTAssertEqual(TranslationText.fit("Öyle.<t2/>Evet.", to: segment), .loose)
+        XCTAssertEqual(TranslationText.fit("<t1>Öyle</t1>. Evet.", to: segment), .broken)
+        XCTAssertEqual(TranslationText.fit("<t1>Öyle</t1>.<t2/><t2/>", to: segment), .broken)
     }
 
     func testApplyMovesFormattingWithTheWordsAndCanKeepTheOriginal() throws {
@@ -159,15 +173,103 @@ final class TranslationTests: XCTestCase {
     }
 
     func testRepliesAreParsedBySegment() {
+        let segments = ["d0-0", "d0-1", "d4-7"].map { TranslationSegment(id: $0, source: "x", tags: 0, plain: "x") }
+        // Segments go to Claude under short numbers, which it writes back, rather than their own ids.
+        XCTAssertEqual(BookTranslator.render(Array(segments.prefix(2))), "<p1>x</p1>\n\n<p2>x</p2>")
         let reply = """
-        <segment id="d0-0">Bir</segment>
+        <p1>Bir</p1>
 
-        <segment id="d0-1">
+        <p3>
         İki <t1>üç</t1>
-        </segment>
+        </p3>
+        <p9>no such segment</p9>
         """
-        XCTAssertEqual(BookTranslator.parse(reply), ["d0-0": "Bir", "d0-1": "İki <t1>üç</t1>"])
-        XCTAssertEqual(BookTranslator.parse("<unchanged/>"), [:])
+        XCTAssertEqual(BookTranslator.parse(reply, for: segments), ["d0-0": "Bir", "d4-7": "İki <t1>üç</t1>"])
+        XCTAssertEqual(BookTranslator.parse("<unchanged/>", for: segments), [:])
+    }
+
+    func testALongBookGoesToClaudeInStretchesThatNeighbouringPassagesShare() {
+        // 400 paragraphs of 1,000 characters: 100,000 tokens at a quarter of a token a character.
+        // Each begins with its number, so a stretch of the text is found in one place only.
+        let paragraphs = (0..<400).map { String(format: "%04d ", $0) + String(repeating: "word ", count: 199) }
+        let segments = paragraphs.enumerated().map { TranslationSegment(id: "d0-\($0)", source: $1, tags: 0, plain: $1) }
+        let offsets = Dictionary(uniqueKeysWithValues: segments.indices.map { ("d0-\($0)", $0 * 1002) })
+        var source = TranslationSource(segments: segments, text: paragraphs.joined(separator: "\n\n"), offsets: offsets)
+        // Opus and Sonnet are given all of a book this long with every passage.
+        source.fit(to: .opus, density: 0.25)
+        XCTAssertNil(source.stretch)
+        XCTAssertEqual(source.context(around: segments[300]), source.text)
+        XCTAssertEqual(Set(segments.map { source.stretchIndex(of: $0) }), [0])
+
+        // Haiku costs five times as much for a request over 100,000 tokens, so it is given 64,000 at a time.
+        source.fit(to: .haiku, density: 0.25)
+        let stretch = try! XCTUnwrap(source.stretch)
+        XCTAssertEqual(stretch, 256_000)
+        let context = source.context(around: segments[200])
+        XCTAssertEqual((context as NSString).length, stretch)
+        // The passage sits inside its stretch, with at least a quarter of it before and after.
+        let start = (source.text as NSString).range(of: context).location
+        XCTAssertLessThanOrEqual(start + stretch / 4, 200 * 1002)
+        XCTAssertGreaterThanOrEqual(start + stretch * 3 / 4, 200 * 1002)
+        // Neighbours share a stretch, so one cache serves them; a passage far away has another.
+        XCTAssertEqual(source.context(around: segments[201]), context)
+        XCTAssertNotEqual(source.context(around: segments[399]), context)
+        XCTAssertEqual((source.context(around: segments[399]) as NSString).length, stretch, "the last stretch is whole too")
+        XCTAssertEqual(source.stretchIndex(of: segments[200]), source.stretchIndex(of: segments[201]))
+        // The brief is drafted from the whole book.
+        XCTAssertEqual(source.overview, source.text)
+        // Text in another alphabet takes more tokens: the guess errs on the high side.
+        XCTAssertEqual(TranslationSource.guessDensity(of: "Обычный русский текст"), 1)
+        XCTAssertEqual(TranslationSource.guessDensity(of: "Plain English text"), 0.33)
+    }
+
+    func testTranslationsUnderTheWrongNumbersAreNoticed() {
+        // Paragraphs of very different lengths, as a real passage has.
+        let lengths = [300, 40, 900, 60, 55, 500, 35, 700, 120, 80]
+        let segments = lengths.enumerated().map { index, length in
+            TranslationSegment(id: "d0-\(index)", source: "", tags: 0, plain: String(repeating: "a", count: length))
+        }
+        func translations(of lengths: [Int]) -> [String: String] {
+            Dictionary(uniqueKeysWithValues: lengths.enumerated().map { ("d0-\($0)", String(repeating: "b", count: $1)) })
+        }
+        // In their right places, and all a little longer than the originals.
+        XCTAssertNil(BookTranslator.misplaced(translations(of: lengths.map { $0 * 11 / 10 }), in: segments))
+        // Claude joined the third and fourth: every one after them has moved up a number, and the last is missing.
+        var moved = lengths
+        moved.remove(at: 3)
+        moved[2] += 60
+        // Only four of them are the wrong length for their originals; the ones that happen to be about
+        // right are taken with them, to the end of the passage, since the reply ran out a segment early.
+        XCTAssertEqual(BookTranslator.misplaced(translations(of: moved), in: segments), 3...9)
+        // An empty translation is never right: it is asked for again with its neighbours.
+        var empty = translations(of: lengths)
+        empty["d0-4"] = ""
+        XCTAssertEqual(BookTranslator.misplaced(empty, in: segments), 3...5)
+        // A short line can be any length in another language.
+        var short = translations(of: lengths)
+        short["d0-6"] = String(repeating: "b", count: 80)
+        XCTAssertNotNil(BookTranslator.misplaced(short, in: segments))
+        let line = [TranslationSegment(id: "x", source: "", tags: 0, plain: "Yes, of course."), segments[0]]
+        XCTAssertNil(BookTranslator.misplaced(["x": String(repeating: "b", count: 45), "d0-0": String(repeating: "b", count: 300)], in: line))
+    }
+
+    func testContentsEntriesTakeTheirHeadingsTranslation() {
+        let segments = [
+            TranslationSegment(id: "d0-0", source: "<t1>Chapter</t1> One", tags: 1, plain: "Chapter One"),
+            TranslationSegment(id: "d0-1", source: "Yes.", tags: 0, plain: "Yes."),
+            TranslationSegment(id: "d0-2", source: "Yes.", tags: 0, plain: "Yes."),
+            TranslationSegment(id: "d1-0", source: "<t1>Chapter One</t1>", tags: 1, plain: "Chapter One", link: true),
+            TranslationSegment(id: "d1-1", source: "<t1>Notes</t1>", tags: 1, plain: "Notes", link: true),
+            TranslationSegment(id: "toc-0", source: "CHAPTER ONE", tags: 0, plain: "CHAPTER ONE"),
+        ]
+        let source = TranslationSource(segments: segments, text: "", offsets: [:],
+                                       same: TranslationSource.repeats(in: segments))
+        // Only entries of the contents are matched: a line repeated in the story is translated each time.
+        XCTAssertEqual(source.same, ["d1-0": "d0-0", "toc-0": "d0-0"])
+        XCTAssertEqual(source.chunks().flatMap { $0 }.map(\.id), ["d0-0", "d0-1", "d0-2", "d1-1"])
+        let all = source.resolved(["d0-0": "<t1>Birinci</t1> Bölüm & Ötesi"])
+        XCTAssertEqual(all["d1-0"], "<t1>Birinci Bölüm &amp; Ötesi</t1>")
+        XCTAssertEqual(all["toc-0"], "Birinci Bölüm &amp; Ötesi")
     }
 
     func testChunksStayUnderTheLimit() {
@@ -186,14 +288,29 @@ final class TranslationTests: XCTestCase {
             return TranslationSource.estimate(characters: 600_000, options: options).upperBound
         }
         let opus = estimate()
-        XCTAssertGreaterThan(opus, 8)
+        XCTAssertGreaterThan(opus, 10)
         XCTAssertLessThan(opus, 40)
         XCTAssertEqual(estimate { $0.model = .sonnet }, opus / 2, accuracy: 0.01)
         XCTAssertLessThan(estimate { $0.model = .haiku }, opus / 6)
         XCTAssertLessThan(estimate { $0.edit = false }, opus * 0.75)
-        XCTAssertLessThan(estimate { $0.effort = .low }, opus * 0.9)
+        // Thinking is Balanced unless the reader chooses otherwise; Thorough costs a good deal more.
+        XCTAssertEqual(TranslationOptions().effort, .medium)
+        XCTAssertLessThan(estimate { $0.effort = .low }, opus)
+        XCTAssertGreaterThan(estimate { $0.effort = .high }, opus * 1.3)
         // A short story on Haiku stays on its cheaper price.
         XCTAssertLessThan(TranslationSource.estimate(characters: 40_000, options: TranslationOptions(model: .haiku)).upperBound, 0.2)
+        // So does a novel: it is given to Haiku a stretch at a time, so no passage's request passes 100,000 tokens.
+        XCTAssertLessThan(estimate { $0.model = .haiku }, 1.5)
+        // The excerpt really translated with Haiku (15,000 tokens; it cost 8 cents) falls inside its estimate.
+        // Two chapters really translated with Haiku (15,000 tokens) cost 8.2 cents on Thorough and 3.8 on
+        // Balanced: each falls inside its estimate.
+        let thorough = TranslationSource.estimate(characters: 44_300, options: TranslationOptions(model: .haiku, effort: .high), density: 0.339)
+        XCTAssertTrue(thorough.contains(0.0815), "\(thorough)")
+        let balanced = TranslationSource.estimate(characters: 44_300, options: TranslationOptions(model: .haiku, effort: .medium), density: 0.339)
+        XCTAssertTrue(balanced.contains(0.0384), "\(balanced)")
+        // A very long book costs Opus about in proportion, not with the square of its length.
+        let long = TranslationSource.estimate(characters: 3_000_000, options: TranslationOptions()).upperBound
+        XCTAssertLessThan(long, opus * 5 * 1.1)
     }
 
     func testHaikuCostsMoreForLongRequestsAndOldModelsReadAsOpus() throws {
@@ -312,26 +429,28 @@ final class TranslationTests: XCTestCase {
         """.utf8).write(to: root.appending(path: "OEBPS/toc.ncx"))
         try chapter("<h1>Chapter One</h1><p>It was <em>late</em>.</p><p>* * *</p><p>A forbidden line.</p>")
             .write(to: root.appending(path: "OEBPS/one.xhtml"))
-        try chapter("<h1>Chapter Two</h1><p>The end.</p>").write(to: root.appending(path: "OEBPS/two.xhtml"))
+        try chapter("<h1>Chapter Two</h1><p>The end.</p><p>Line one.<br/>Line two.</p>")
+            .write(to: root.appending(path: "OEBPS/two.xhtml"))
         let epub = work.appending(path: "book.epub")
         try Shell.run("/usr/bin/zip", ["-X0", epub.path, "mimetype"], cwd: root)
         try Shell.run("/usr/bin/zip", ["-Xr9Dq", epub.path, ".", "-x", "mimetype"], cwd: root)
         return epub
     }
 
-    /// Answers like Claude: a brief, translations (dropping tags on a first try, declining one line) and edits.
+    /// Answers like Claude: a brief, translations (dropping tags on a first try, declining one line) and
+    /// edits, which put back the tags the draft lost.
     private static func fakeClaude(_ request: URLRequest, _ json: [String: Any]) -> FakeAnthropic.Response {
         if json["output_config"].flatMap({ ($0 as? [String: Any])?["format"] }) != nil {
             return FakeAnthropic.stream(#"{"title":"Kitap","style":"Sade ve sıcak.","terms":[{"original":"Ada","translation":"Ada","note":""}],"address":[]}"#)
         }
         let user = FakeAnthropic.userText(json)
-        let pattern = user.contains("Edit the drafts") ? #"<draft id="([^"]+)">(.*?)</draft>"# : #"<segment id="([^"]+)">(.*?)</segment>"#
+        let pattern = user.contains("Edit the drafts") ? #"<o([0-9]+)>(.*?)</o\1>"# : #"<p([0-9]+)>(.*?)</p\1>"#
         let regex = try! NSRegularExpression(pattern: pattern, options: .dotMatchesLineSeparators)
         let text = user as NSString
         let found = regex.matches(in: user, range: NSRange(location: 0, length: text.length))
             .map { (text.substring(with: $0.range(at: 1)), text.substring(with: $0.range(at: 2))) }
         if user.contains("Edit the drafts") {
-            let edited = found.map { #"<segment id="\#($0.0)">\#($0.1.replacingOccurrences(of: "TR ", with: "TRE "))</segment>"# }
+            let edited = found.map { "<p\($0.0)>TRE \($0.1)</p\($0.0)>" }
             return FakeAnthropic.stream(edited.joined(separator: "\n"))
         }
         if found.contains(where: { $0.1.contains("forbidden") }) {
@@ -340,7 +459,7 @@ final class TranslationTests: XCTestCase {
         let strict = user.contains("Keep every numbered tag exactly once")
         let reply = found.map { id, source -> String in
             let body = strict ? source : source.replacingOccurrences(of: "</?t[0-9]+/?>", with: "", options: .regularExpression)
-            return #"<segment id="\#(id)">TR \#(body)</segment>"#
+            return "<p\(id)>TR \(body)</p\(id)>"
         }
         return FakeAnthropic.stream(reply.joined(separator: "\n\n"))
     }
@@ -377,18 +496,38 @@ final class TranslationTests: XCTestCase {
         let file = store.fileURL(for: translated)
         let one = String(decoding: try EPUBReader.entry("OEBPS/one.xhtml", in: file), as: UTF8.self)
         XCTAssertTrue(one.contains("TRE Chapter One"), one)
-        XCTAssertTrue(one.contains("TRE It was <em>late</em>."), "the retry kept the italics: \(one)")
+        XCTAssertTrue(one.contains("TRE It was <em>late</em>."), "the editor put back the italics the draft lost: \(one)")
         XCTAssertTrue(one.contains("* * *"))
         XCTAssertTrue(one.contains("A forbidden line."))
-        XCTAssertTrue(String(decoding: try EPUBReader.entry("OEBPS/two.xhtml", in: file), as: UTF8.self)
-            .contains("TRE The end."))
+        let two = String(decoding: try EPUBReader.entry("OEBPS/two.xhtml", in: file), as: UTF8.self)
+        XCTAssertTrue(two.contains("TRE The end."))
+        XCTAssertTrue(two.contains("TRE Line one.<br"), two)
+        // Lost italics aren't asked for again; a lost line break is, once.
+        let again = FakeAnthropic.requests.map(FakeAnthropic.userText).filter { $0.contains("Keep every numbered tag exactly once") }
+        XCTAssertFalse(again.isEmpty)
+        XCTAssertTrue(again.allSatisfy { $0.contains("Line one.") && !$0.contains("It was") }, "\(again)")
+        // Every answered request is counted with its tokens; the ones Claude declined have none to count.
+        XCTAssertGreaterThan(job.usage.requests, 3)
+        XCTAssertLessThan(job.usage.requests, FakeAnthropic.requests.count)
         let ncx = String(decoding: try EPUBReader.entry("OEBPS/toc.ncx", in: file), as: UTF8.self)
         XCTAssertTrue(ncx.contains("TRE Chapter Two"))
         XCTAssertTrue(ncx.contains("<text>Kitap Adı</text>"))
 
-        // The book is cached once and read back by every later request.
+        // The contents take the chapters' names from their headings, which go to Claude once.
+        XCTAssertTrue(ncx.contains("TRE Chapter One"))
+        let sent = FakeAnthropic.requests.map(FakeAnthropic.userText).filter { $0.hasPrefix("Translate these segments") }
+        XCTAssertFalse(sent.isEmpty)
+        XCTAssertTrue(sent.allSatisfy { $0.components(separatedBy: "Chapter Two").count <= 2 }, "never twice in a request")
+
+        // The tokens in the book are counted once. The brief reads the book without caching it, as nothing
+        // could read that back; every passage's request caches it or reads it from the cache.
+        XCTAssertEqual(FakeAnthropic.counted, 1)
+        XCTAssertNotNil(job.density)
         let systems = FakeAnthropic.requests.compactMap { $0["system"] as? [[String: Any]] }
-        XCTAssertTrue(systems.allSatisfy { $0[1]["cache_control"] != nil && ($0[1]["text"] as? String)?.contains("It was late.") == true })
+        XCTAssertTrue(systems.allSatisfy { ($0[1]["text"] as? String)?.contains("It was late.") == true })
+        XCTAssertNil(systems[0][1]["cache_control"])
+        XCTAssertTrue(systems.dropFirst().allSatisfy { $0[1]["cache_control"] != nil && $0[2]["cache_control"] != nil })
+        XCTAssertEqual(Set(systems.dropFirst().compactMap { $0[1]["text"] as? String }).count, 1)
     }
 
     @MainActor
@@ -420,7 +559,10 @@ final class TranslationTests: XCTestCase {
 
         let translated = try XCTUnwrap(store.books.first { $0.id == center.job?.result })
         let one = String(decoding: try EPUBReader.entry("OEBPS/one.xhtml", in: store.fileURL(for: translated)), as: UTF8.self)
-        XCTAssertTrue(one.contains("TR It was <em>late</em>."), one)
+        // With no editor, italics the translation lost stay lost: asking again would cost another request.
+        XCTAssertTrue(one.contains("TR It was late."), one)
+        let two = String(decoding: try EPUBReader.entry("OEBPS/two.xhtml", in: store.fileURL(for: translated)), as: UTF8.self)
+        XCTAssertTrue(two.contains("TR Line one.<br"), two)
     }
 
     @MainActor
