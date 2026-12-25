@@ -15,6 +15,7 @@ jobs:
       - name: Test
         run: swift test
       - name: Pictures of the reader
+        if: always()
         env:
           NIGHTSTAND_LIBRARY: ${{ runner.temp }}/library
           NIGHTSTAND_READER_SHOTS: ${{ runner.temp }}/shots

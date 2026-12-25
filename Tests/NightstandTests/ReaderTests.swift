@@ -234,6 +234,15 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(inPage?.utf16.count, publication.chapters[0].text.utf16.count)
         XCTAssertEqual(inPage, publication.chapters[0].text)
 
+        let debug = try await model.webView.evaluateJavaScript("""
+            JSON.stringify({ iw: innerWidth, ih: innerHeight, html: document.documentElement.getBoundingClientRect().toJSON(),
+              body: document.body.getBoundingClientRect().toJSON(), sw: document.body.scrollWidth, sh: document.body.scrollHeight,
+              cc: getComputedStyle(document.body).columnCount, cw: getComputedStyle(document.body).columnWidth, pad: getComputedStyle(document.body).padding,
+              h: getComputedStyle(document.body).height, w: getComputedStyle(document.body).width,
+              p: [1, 5, 10, 20, 30, 40].map(i => document.getElementById('p' + i).getBoundingClientRect().toJSON()) })
+            """, in: nil, contentWorld: .defaultClient)
+        print("DEBUG", debug ?? "", model.pageText, model.shownRange)
+
         // Opening a book is not yet reading it.
         model.save()
         XCTAssertEqual(store.book(book.id)?.status, .unread)
