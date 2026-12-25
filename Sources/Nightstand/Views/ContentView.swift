@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.openWindow) private var openWindow
     @State private var dropTargeted = false
     @State private var libraryUnreadable = false
 
@@ -110,6 +111,11 @@ struct ContentView: View {
             UpdateSheet()
         }
         .task { app.updater.checkOnLaunch() }
+        .onChange(of: app.readerRequest) { _, request in
+            guard let request else { return }
+            openWindow(id: "reader", value: request.id)
+            app.readerRequest = nil
+        }
         .confirmationDialog(deleteTitle, isPresented: $app.showDeleteConfirmation) {
             Button("Move to Trash", role: .destructive) { app.confirmDelete() }
             Button("Cancel", role: .cancel) {}

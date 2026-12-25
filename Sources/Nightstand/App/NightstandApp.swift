@@ -11,7 +11,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { AppDelegate.model?.store.saveNow() }
+        MainActor.assumeIsolated {
+            AppDelegate.model?.openReaders.values.forEach { $0.save() }
+            AppDelegate.model?.store.saveNow()
+        }
     }
 }
 
@@ -65,6 +68,11 @@ struct NightstandApp: App {
                 Button("Select All Books") { app.selectAll() }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                     .disabled(!app.showsBooks)
+                Button("Read") {
+                    if let id = app.selection.first, let book = app.store.book(id) { app.open(book) }
+                }
+                .keyboardShortcut(.return)
+                .disabled(app.selection.count != 1 || app.selection.first.flatMap(app.store.book)?.hasFile != true)
                 Divider()
                 Button(app.selection.count > 1 ? "Edit Details of \(app.selection.count) Books…" : "Edit Details…") {
                     app.edit(app.selection)
@@ -101,6 +109,12 @@ struct NightstandApp: App {
                 .keyboardShortcut("i", modifiers: [.command, .option])
             }
         }
+
+        WindowGroup("Reader", id: "reader", for: UUID.self) { $bookID in
+            ReaderWindow(bookID: bookID)
+                .environment(app)
+        }
+        .defaultSize(width: 940, height: 860)
 
         Settings {
             SettingsView()
