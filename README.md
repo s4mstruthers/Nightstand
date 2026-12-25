@@ -51,9 +51,13 @@ the installed copy.
 
 ## iPhone and iPad
 
-The `iOS` folder holds Nightstand for iPhone and iPad (iOS 17 or later): your library, reading status, ratings
-and notes, the wishlist and online search. It uses the Mac app's own library code, with an interface made for
-touch. Sending books to an e-reader, fonts, formatting and translation stay on the Mac.
+The `iOS` folder holds Nightstand for iPhone and iPad (iOS 17 or later): your library, the reader, reading
+status, ratings and notes, the wishlist and online search. It uses the Mac app's own library and reader code,
+with an interface made for touch. Sending books to an e-reader, formatting and translation stay on the Mac.
+
+In the reader, swipe or tap the edges to turn the page, and tap the middle to show or hide the controls. Press
+and hold to select words, then choose a colour to highlight them. It opens EPUB, Kobo EPUB, FB2, TXT, CBZ and
+PDF; other formats have to be converted on the Mac first.
 
 To put it on your own iPhone or iPad:
 

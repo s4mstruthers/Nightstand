@@ -22,12 +22,17 @@ jobs:
           xcodebuild test -project iOS/Nightstand.xcodeproj -scheme Nightstand -destination "id=$phone" \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO | grep -E 'error:|warning: [^U]|Test (Case|Suite)|\*\*|failed'
   screenshots:
+    name: screenshots (${{ matrix.device }})
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        device: ['iPhone 1[67] Pro \(', 'iPad Pro 1[13]-inch']
+        include:
+          - device: iPhone
+            model: 'iPhone 1[67] Pro \('
+          - device: iPad
+            model: 'iPad Pro 1[13]-inch'
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -37,11 +42,15 @@ jobs:
       - name: Screenshots
         run: |
           scripts/ios-screenshots.sh build/Build/Products/Debug-iphonesimulator/Nightstand.app screenshots \
-            "$(scripts/ios-simulator.sh '${{ matrix.device }}')"
+            "$(scripts/ios-simulator.sh '${{ matrix.model }}')"
+      - name: Pictures in the log (temporary)
+        if: always()
+        run: |
+          cd screenshots && for f in *.png; do sips -s format jpeg -s formatOptions 55 -Z 1100 "$f" --out "$f.jpg" >/dev/null; echo "SHOT $f $(base64 -i "$f.jpg" | tr -d '\n')"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshots-${{ strategy.job-index }}
+          name: screenshots-${{ matrix.device }}
           path: screenshots
   device:
     runs-on: macos-15
