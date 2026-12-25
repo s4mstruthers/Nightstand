@@ -1,0 +1,60 @@
+# Checks the iPhone and iPad app on every pull request, and keeps screenshots of it to look at. The Mac app has
+# its own checks in test.yml. TestFlight takes only apps built with Xcode 26 or later, which macos-26 has.
+name: iOS
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: |
+          set -o pipefail
+          phone=$(scripts/ios-simulator.sh 'iPhone 17 Pro \(')
+          xcodebuild test -project iOS/Nightstand.xcodeproj -scheme Nightstand -destination "id=$phone" \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO | grep -E 'error:|warning: [^U]|Test (Case|Suite)|\*\*|failed'
+  screenshots:
+    name: screenshots (${{ matrix.device }})
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: iPhone
+            model: 'iPhone 17 Pro \('
+          - device: iPad
+            model: 'iPad Pro 1[13]-inch'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          xcodebuild build -quiet -project iOS/Nightstand.xcodeproj -scheme Nightstand \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
+      - name: Screenshots
+        run: |
+          scripts/ios-screenshots.sh build/Build/Products/Debug-iphonesimulator/Nightstand.app screenshots \
+            "$(scripts/ios-simulator.sh '${{ matrix.model }}')"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.device }}
+          path: screenshots
+  device:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release build for devices
+        run: |
+          xcodebuild -version
+          xcodebuild build -quiet -project iOS/Nightstand.xcodeproj -scheme Nightstand -configuration Release \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO

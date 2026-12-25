@@ -6,7 +6,7 @@ struct CoverView: View {
     let book: Book
     var maxPixel = 520
     var cornerRadius: CGFloat = 5
-    @State private var image: NSImage?
+    @State private var image: PlatformImage?
 
     private var key: String { "\(book.id)-\(book.coverVersion)-\(maxPixel)" }
 
@@ -15,7 +15,7 @@ struct CoverView: View {
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
             .overlay {
                 if let image = image ?? CoverCache.shared.cached(key) {
-                    Image(nsImage: image)
+                    Image(platformImage: image)
                         .resizable()
                         .scaledToFill()
                         .transition(.opacity)
@@ -217,7 +217,11 @@ struct GeneratedCover: View {
     static func render(_ book: Book) -> Data? {
         let renderer = ImageRenderer(content: GeneratedCover(book: book))
         renderer.scale = 1
-        guard let image = renderer.nsImage, let tiff = image.tiffRepresentation else { return nil }
-        return ImageTools.encode(tiff, as: .jpeg, maxPixel: 1800)
+        #if os(macOS)
+        let data = renderer.nsImage?.tiffRepresentation
+        #else
+        let data = renderer.uiImage?.pngData()
+        #endif
+        return data.flatMap { ImageTools.encode($0, as: .jpeg, maxPixel: 1800) }
     }
 }

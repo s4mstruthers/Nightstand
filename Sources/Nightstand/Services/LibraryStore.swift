@@ -75,7 +75,12 @@ final class LibraryStore {
         if let override = ProcessInfo.processInfo.environment["NIGHTSTAND_LIBRARY"], !override.isEmpty {
             return URL(fileURLWithPath: override)
         }
+        #if os(macOS)
         return FileManager.default.homeDirectoryForCurrentUser.appending(path: "Nightstand Library")
+        #else
+        // Shown in the Files app under On My iPhone or iPad → Nightstand.
+        return URL.documentsDirectory.appending(path: "Nightstand Library")
+        #endif
     }
 
     init(root: URL = LibraryStore.defaultRoot, activity: ActivityCenter) {
@@ -278,7 +283,11 @@ final class LibraryStore {
 
     func delete(_ ids: Set<UUID>) {
         for book in books where ids.contains(book.id) {
+            #if os(macOS)
             try? FileManager.default.trashItem(at: folder(for: book), resultingItemURL: nil)
+            #else
+            try? FileManager.default.removeItem(at: folder(for: book))
+            #endif
         }
         withAnimation(.snappy) { books.removeAll { ids.contains($0.id) } }
         saveNow()
@@ -457,8 +466,13 @@ final class LibraryStore {
         let fonts = await Task.detached { (try? FontLibrary.importFiles(urls, into: fontFolder)) ?? [] }.value
         if !fonts.isEmpty {
             fontsVersion += 1
+            #if os(macOS)
+            let detail = "Find them on the Fonts page, ready to install on your Kobo."
+            #else
+            let detail = "Choose them under Appearance while you're reading."
+            #endif
             activity.flash(fonts.count == 1 ? "Added \(fonts[0]) to My Fonts" : "Added \(fonts.count) fonts to My Fonts",
-                           detail: "Find them on the Fonts page, ready to install on your Kobo.")
+                           detail: detail)
         }
         let files = await Task.detached { Ingest.expand(urls) }.value
         guard !files.isEmpty else {
@@ -526,6 +540,7 @@ final class LibraryStore {
                        detail: notes.isEmpty ? nil : notes.joined(separator: " · "))
     }
 
+    #if os(macOS)
     /// Adds a translated EPUB as a book of its own, with the original's details and cover, its title in the
     /// new language and a tag naming the language.
     func addTranslation(_ file: URL, of original: Book, title: String,
@@ -577,4 +592,5 @@ final class LibraryStore {
         activity.flash("Exported \(done) book\(done == 1 ? "" : "s")",
                        detail: failed > 0 ? "\(failed) failed" : nil)
     }
+    #endif
 }

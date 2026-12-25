@@ -1,6 +1,11 @@
-import AppKit
 import Observation
 import PDFKit
+
+#if os(macOS)
+typealias PlatformColor = NSColor
+#else
+typealias PlatformColor = UIColor
+#endif
 
 /// Shows a PDF. Its pages are the chapters, and a place on one is a character of the page's text.
 /// Highlights are drawn over the pages while reading; the file itself is never changed.
@@ -49,7 +54,7 @@ final class PDFReaderModel: ReaderModel {
     }
 
     struct Locked: LocalizedError {
-        var errorDescription: String? { "This PDF is protected with a password. Open it in Preview to read it." }
+        var errorDescription: String? { "This PDF is protected with a password. Open it in another app to read it." }
     }
 
     private func readOutline() {
@@ -92,12 +97,20 @@ final class PDFReaderModel: ReaderModel {
     func apply(_ settings: ReaderSettings, systemDark: Bool) {
         let colors = settings.theme.colors(systemDark: systemDark)
         // The pages keep the colours they were made with; only what is around them follows the theme.
+        #if os(macOS)
         view.backgroundColor = NSColor(hex: colors.background).blended(withFraction: 0.08, of: .gray) ?? .windowBackgroundColor
+        #else
+        view.backgroundColor = UIColor(hex: colors.background)
+        #endif
         guard settings.paged != self.settings?.paged || settings.columns != self.settings?.columns else { return }
         self.settings = settings
         let page = view.currentPage, wasQuiet = quiet
         quiet = true
         let two = settings.columns == .two
+        #if os(iOS)
+        // This is what lets a swipe turn the page.
+        view.usePageViewController(settings.paged && !two)
+        #endif
         view.displayMode = settings.paged ? (two ? .twoUp : .singlePage) : (two ? .twoUpContinuous : .singlePageContinuous)
         view.autoScales = true
         if let page { view.go(to: page) }
@@ -160,7 +173,11 @@ final class PDFReaderModel: ReaderModel {
 
     override func excerpt() -> String { String(ReaderText.flat(document.page(at: shownChapter)?.string ?? "").prefix(120)) }
 
-    override func focus() { view.window?.makeFirstResponder(view) }
+    override func focus() {
+        #if os(macOS)
+        view.window?.makeFirstResponder(view)
+        #endif
+    }
 
     override func find(_ query: String) async -> [ReaderPublication.Hit] {
         // A copy of its own, because a PDF document can't be used from two places at once.
@@ -187,10 +204,14 @@ final class PDFReaderModel: ReaderModel {
         guard !quiet else { return }
         // The selection changes with every movement of the pointer; wait until it has been made.
         selecting = Task {
+            #if os(macOS)
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(150))
                 if NSEvent.pressedMouseButtons == 0 { break }
             }
+            #else
+            try? await Task.sleep(for: .milliseconds(350))
+            #endif
             if !Task.isCancelled { readSelection() }
         }
     }
@@ -214,9 +235,13 @@ final class PDFReaderModel: ReaderModel {
 
     /// A rectangle on a page, in the view's points from its top left.
     private func rect(_ bounds: CGRect, on page: PDFPage) -> CGRect {
+        #if os(macOS)
         var rect = view.convert(bounds, from: page)
         if !view.isFlipped { rect.origin.y = view.bounds.height - rect.maxY }
         return rect
+        #else
+        return view.convert(bounds, from: page)
+        #endif
     }
 
     override func clearSelection() {
@@ -236,7 +261,7 @@ final class PDFReaderModel: ReaderModel {
             let (red, green, blue) = highlight.highlightColor.rgb
             for line in passage.selectionsByLine() {
                 let annotation = PDFAnnotation(bounds: line.bounds(for: page), forType: .highlight, withProperties: nil)
-                annotation.color = NSColor(srgbRed: CGFloat(red) / 255, green: CGFloat(green) / 255, blue: CGFloat(blue) / 255, alpha: 0.5)
+                annotation.color = PlatformColor(hex: red << 16 | green << 8 | blue).withAlphaComponent(0.5)
                 annotation.userName = highlight.id
                 page.addAnnotation(annotation)
                 drawn.append((page, annotation))
@@ -252,9 +277,13 @@ final class PDFReaderModel: ReaderModel {
     }
 }
 
-extension NSColor {
+extension PlatformColor {
     convenience init(hex: Int) {
-        self.init(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255,
-                  alpha: 1)
+        let red = CGFloat(hex >> 16 & 0xFF) / 255, green = CGFloat(hex >> 8 & 0xFF) / 255, blue = CGFloat(hex & 0xFF) / 255
+        #if os(macOS)
+        self.init(srgbRed: red, green: green, blue: blue, alpha: 1)
+        #else
+        self.init(red: red, green: green, blue: blue, alpha: 1)
+        #endif
     }
 }

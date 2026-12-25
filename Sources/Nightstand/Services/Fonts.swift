@@ -268,6 +268,7 @@ enum FontLibrary {
             }
         }
         func unzip(_ archive: URL) {
+            #if os(macOS)
             let destination = unpacked.appending(path: UUID().uuidString)
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
@@ -276,6 +277,7 @@ enum FontLibrary {
             process.waitUntilExit()
             guard process.terminationStatus == 0 else { return }
             collect(destination)
+            #endif
         }
         urls.forEach(collect)
         guard !files.isEmpty else { return [] }

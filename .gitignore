@@ -2,5 +2,5 @@
 .swiftpm/
 dist/
 .DS_Store
-*.xcodeproj
+/*.xcodeproj
 xcuserdata/

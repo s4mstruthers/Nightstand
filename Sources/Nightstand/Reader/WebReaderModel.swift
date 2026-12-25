@@ -219,7 +219,10 @@ final class WebReaderModel: ReaderModel {
             guard let id = message["id"] as? String, let rect = rect(message["rect"]) else { return }
             selection = nil
             tapped = TappedHighlight(id: id, rect: rect)
-        case "tap": tapped = nil
+        case "tap":
+            let closing = tapped != nil || selection != nil
+            tapped = nil
+            if !closing, message["edge"] as? Bool != true { pageTapped() }
         case "link":
             if let url = (message["href"] as? String).flatMap(URL.init(string:)) { follow(url) }
         default: break
