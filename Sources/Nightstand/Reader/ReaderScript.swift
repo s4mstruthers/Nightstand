@@ -163,6 +163,9 @@ enum ReaderScript {
     const columns = spread ? 2 : 1;
     const perColumn = width / columns;
     const margin = isImagePage ? 0 : Math.max(s.minimumMargin / zoom, (perColumn - s.lineLength) / 2);
+    // Asked for by width, as WebKit doesn't split a box into columns when told to make just one. The browser
+    // widens the columns to fill the page, so a hair less than the exact width gives the right number of them.
+    const columnWidth = Math.max(40, perColumn - margin * 2 - 1);
     const top = isImagePage ? 0 : TOP, bottom = isImagePage ? 0 : BOTTOM;
 
     rules.push(`html { margin: 0 !important; padding: 0 !important;
@@ -175,7 +178,7 @@ enum ReaderScript {
           display: block !important; width: ${width}px !important; max-width: none !important; min-width: 0 !important;
           height: ${height}px !important; min-height: 0 !important; max-height: none !important;
           margin: 0 !important; border: 0 !important; padding: ${top}px ${margin}px ${bottom}px !important;
-          overflow: visible !important; column-count: ${columns} !important; column-width: auto !important;
+          overflow: visible !important; column-count: auto !important; column-width: ${columnWidth}px !important;
           column-gap: ${margin * 2}px !important; column-fill: auto !important; column-rule: none !important;
           writing-mode: horizontal-tb !important; }
         img, svg, video { max-width: 100% !important; max-height: ${inner}px !important; object-fit: contain;
