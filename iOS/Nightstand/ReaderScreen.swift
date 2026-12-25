@@ -518,6 +518,8 @@ private struct ReaderAppearance: View {
         // The page stays in view above, so each change can be seen as it's made.
         .presentationDetents([.medium, .large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        // The text of the book showing through would make the settings hard to read.
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
     }
 
     private var textOptions: some View {
