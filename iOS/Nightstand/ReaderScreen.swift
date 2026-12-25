@@ -401,7 +401,7 @@ private struct ReaderNavigator: View {
                         Button { go { reader.jump(to: item.place) } } label: {
                             Text(item.title)
                                 .fontWeight(current ? .semibold : .regular)
-                                .foregroundStyle(current ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                                .foregroundStyle(current ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.primary))
                                 .padding(.leading, CGFloat(min(item.depth, 4)) * 16)
                         }
                     }
@@ -450,13 +450,13 @@ private struct ReaderNavigator: View {
     private func entry(_ title: String, _ detail: String, trailing: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title).foregroundStyle(.primary).lineLimit(4)
+                Text(title).foregroundStyle(Color.primary).lineLimit(4)
                 Spacer(minLength: 0)
                 if let trailing { Text(trailing).font(.footnote).foregroundStyle(.secondary) }
             }
             if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(3) }
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(Color.primary)
     }
 
     @ViewBuilder
@@ -470,7 +470,7 @@ private struct ReaderNavigator: View {
                 Button { go { reader.jump(to: hit) } } label: {
                     (Text(hit.before) + Text(hit.text).bold().foregroundColor(.accentColor) + Text(hit.after))
                         .font(.callout)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Color.primary)
                         .lineLimit(3)
                 }
             }

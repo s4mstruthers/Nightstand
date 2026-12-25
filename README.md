@@ -59,12 +59,17 @@ In the reader, swipe or tap the edges to turn the page, and tap the middle to sh
 and hold to select words, then choose a colour to highlight them. It opens EPUB, Kobo EPUB, FB2, TXT, CBZ and
 PDF; other formats have to be converted on the Mac first.
 
-To put it on your own iPhone or iPad:
+To send a build to TestFlight, with an Apple Developer Program membership and Xcode 26 or later:
 
-1. Open `iOS/Nightstand.xcodeproj` in Xcode 16 or later.
-2. Select the Nightstand target, then **Signing & Capabilities**, and choose your team. A free Apple Account
-   works, but an app signed with one has to be installed again every 7 days.
-3. Connect the device, choose it at the top of the window and press Run.
+1. Open `iOS/Nightstand.xcodeproj`, select the Nightstand target, then **Signing & Capabilities**, and choose
+   your team.
+2. Choose **Any iOS Device** at the top of the window, then **Product → Archive**.
+3. In the window that opens, choose **Distribute App → TestFlight Internal Only → Distribute**. The first time,
+   Xcode offers to create the app in App Store Connect.
+4. In [App Store Connect](https://appstoreconnect.apple.com), under the app's **TestFlight** tab, add yourself to
+   an internal testing group. Then install the TestFlight app on the iPhone or iPad and get Nightstand there.
+
+To try it without TestFlight, connect the device, choose it at the top of the window and press Run.
 
 To bring over your Mac's library, copy the `Nightstand Library` folder into iCloud Drive, then choose it in the
 app under **Settings → Library or Folder…**. Books are copied, with their covers, ratings, notes and highlights.
