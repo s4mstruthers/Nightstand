@@ -1,6 +1,22 @@
-import AppKit
 import ImageIO
+import SwiftUI
 import UniformTypeIdentifiers
+
+#if os(macOS)
+typealias PlatformImage = NSImage
+#else
+typealias PlatformImage = UIImage
+#endif
+
+extension Image {
+    init(platformImage: PlatformImage) {
+        #if os(macOS)
+        self.init(nsImage: platformImage)
+        #else
+        self.init(uiImage: platformImage)
+        #endif
+    }
+}
 
 enum ImageTools {
     private static func downsample(_ source: CGImageSource, maxPixel: Int) -> CGImage? {
@@ -12,10 +28,14 @@ enum ImageTools {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    static func thumbnail(at url: URL, maxPixel: Int) -> NSImage? {
+    static func thumbnail(at url: URL, maxPixel: Int) -> PlatformImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = downsample(source, maxPixel: maxPixel) else { return nil }
+        #if os(macOS)
         return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        #else
+        return UIImage(cgImage: image)
+        #endif
     }
 
     /// Re-encodes any image as JPEG or PNG, capped at `maxPixel` on its longest side.
@@ -34,11 +54,11 @@ enum ImageTools {
 /// Decodes cover thumbnails off the main thread and keeps them in memory.
 final class CoverCache: @unchecked Sendable {
     static let shared = CoverCache()
-    private let cache = NSCache<NSString, NSImage>()
+    private let cache = NSCache<NSString, PlatformImage>()
 
-    func cached(_ key: String) -> NSImage? { cache.object(forKey: key as NSString) }
+    func cached(_ key: String) -> PlatformImage? { cache.object(forKey: key as NSString) }
 
-    func image(at url: URL, key: String, maxPixel: Int) async -> NSImage? {
+    func image(at url: URL, key: String, maxPixel: Int) async -> PlatformImage? {
         if let hit = cached(key) { return hit }
         let image = await Task.detached(priority: .userInitiated) {
             ImageTools.thumbnail(at: url, maxPixel: maxPixel)

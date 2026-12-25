@@ -1,4 +1,3 @@
-import AppKit
 import PDFKit
 
 /// Copies a book file into the library folder and reads whatever metadata and cover its format offers.
@@ -101,17 +100,19 @@ enum Ingest {
            !author.trimmingCharacters(in: .whitespaces).isEmpty {
             metadata.authors = [author]
         }
-        let cover = document.page(at: 0)?
-            .thumbnail(of: NSSize(width: 800, height: 1200), for: .mediaBox)
-            .tiffRepresentation
+        let page = document.page(at: 0)?.thumbnail(of: CGSize(width: 800, height: 1200), for: .mediaBox)
+        #if os(macOS)
+        let cover = page?.tiffRepresentation
+        #else
+        let cover = page?.pngData()
+        #endif
         return (metadata, cover)
     }
 
     /// The first image in a comic archive, by name, is its cover.
     private static func comicCover(_ url: URL) -> Data? {
-        guard let listing = try? Shell.run("/usr/bin/unzip", ["-Z1", url.path], okCodes: [0, 1]),
-              let names = String(data: listing, encoding: .utf8) else { return nil }
-        let images = names.split(separator: "\n").map(String.init).filter {
+        guard let names = try? EPUBReader.entryNames(in: url) else { return nil }
+        let images = names.filter {
             let lower = $0.lowercased()
             return !lower.contains("__macosx")
                 && [".jpg", ".jpeg", ".png", ".webp", ".gif"].contains { lower.hasSuffix($0) }

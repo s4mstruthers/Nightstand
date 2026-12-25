@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 // MARK: - Shell
 
+#if os(macOS)
 /// Runs the zip tools that ship with macOS. Nightstand is not sandboxed, so this needs no extra dependency.
 enum Shell {
     struct Failure: LocalizedError {
@@ -29,6 +30,7 @@ enum Shell {
         return data
     }
 }
+#endif
 
 // MARK: - XML helpers
 
@@ -47,6 +49,7 @@ extension XMLElement {
 
     func attr(_ name: String) -> String? { attribute(forName: name)?.stringValue }
 
+    #if os(macOS)
     func setAttr(_ name: String, _ value: String) {
         if let existing = attribute(forName: name) {
             existing.stringValue = value
@@ -60,6 +63,7 @@ extension XMLElement {
             if let element = node as? XMLElement, predicate(element) { removeChild(at: index) }
         }
     }
+    #endif
 }
 
 // MARK: - Metadata
@@ -216,12 +220,28 @@ enum EPUBReader {
 
     /// Reads one entry from the archive. `unzip` treats some characters as wildcards, so they are escaped.
     static func entry(_ path: String, in archive: URL) throws -> Data {
+        #if os(macOS)
         var escaped = ""
         for character in path {
             if "[]*?\\".contains(character) { escaped.append("\\") }
             escaped.append(character)
         }
         return try Shell.run("/usr/bin/unzip", ["-p", archive.path, escaped], okCodes: [0, 1])
+        #else
+        guard let data = try ZipArchive(url: archive).contents(of: path) else { throw Invalid() }
+        return data
+        #endif
+    }
+
+    /// The paths of everything in the archive.
+    static func entryNames(in archive: URL) throws -> [String] {
+        #if os(macOS)
+        let listing = try Shell.run("/usr/bin/unzip", ["-Z1", archive.path], okCodes: [0, 1])
+        guard let names = String(data: listing, encoding: .utf8) else { throw Invalid() }
+        return names.split(separator: "\n").map(String.init)
+        #else
+        return try ZipArchive(url: archive).names
+        #endif
     }
 
     static func opfPath(in archive: URL) throws -> String {
@@ -241,6 +261,9 @@ enum EPUBReader {
 }
 
 // MARK: - Editing an extracted EPUB
+
+// Rewriting books needs the Mac's zip tools and XML editing, so sending and exporting are on the Mac only.
+#if os(macOS)
 
 /// An EPUB unpacked into a temporary folder so its metadata, cover and content can be rewritten.
 final class ExtractedEPUB {
@@ -493,7 +516,7 @@ enum CalibreConverter {
     }
 }
 
-enum BookBuilder {
+extension BookBuilder {
     struct Unsupported: LocalizedError {
         let format: BookFormat?
         let target: BookFormat?
@@ -585,7 +608,10 @@ enum BookBuilder {
         }
         return output
     }
+}
+#endif
 
+enum BookBuilder {
     static func outputName(for book: Book) -> String {
         let author = book.authors.first.map { " - \($0)" } ?? ""
         return sanitize(book.title + author)

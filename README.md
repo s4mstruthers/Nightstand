@@ -2,7 +2,7 @@
 
 # Nightstand
 
-A modern, native Mac app for your e-book library. Organise your books, keep ratings and notes on what you
+A modern, native app for your e-book library, for Mac, iPhone and iPad. Organise your books, keep ratings and notes on what you
 read, and send books to your e-reader — without the clutter.
 
 - **Library** — cover grid or list, search, sort, and browse by series, author, tag or reading status.
@@ -45,6 +45,26 @@ changed, and installs it when you click **Install and Relaunch**. You can also c
 Updates…**, or turn the daily check off in Settings → General. Updates are downloaded only from this
 repository's releases and are checked for the right app, version and an intact signature before they replace
 the installed copy.
+
+## iPhone and iPad
+
+The `iOS` folder holds Nightstand for iPhone and iPad (iOS 17 or later): your library, reading status, ratings
+and notes, the wishlist and online search. It uses the Mac app's own library code, with an interface made for
+touch. Sending books to an e-reader, fonts, formatting and translation stay on the Mac.
+
+To put it on your own iPhone or iPad:
+
+1. Open `iOS/Nightstand.xcodeproj` in Xcode 16 or later.
+2. Select the Nightstand target, then **Signing & Capabilities**, and choose your team. A free Apple Account
+   works, but an app signed with one has to be installed again every 7 days.
+3. Connect the device, choose it at the top of the window and press Run.
+
+To bring over your Mac's library, copy the `Nightstand Library` folder into iCloud Drive, then choose it in the
+app under **Settings → Library or Folder…**. Books are copied, with their covers, ratings, notes and highlights.
+Do it again later to pick up new books. Changes made on the iPhone or iPad don't go back to the Mac.
+
+Files in `iOS/Nightstand` join the app by themselves. A file in `Sources/Nightstand` that the iOS app should use
+has to be added to the Shared group in the Xcode project.
 
 ## How it works
 

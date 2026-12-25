@@ -5,6 +5,15 @@ enum Design {
     static let pageWidth: CGFloat = 980
     static let cardRadius: CGFloat = 14
     static let spring = Animation.spring(duration: 0.45, bounce: 0.25)
+
+    /// What pages are drawn on.
+    static var background: Color {
+        #if os(macOS)
+        Color(nsColor: .textBackgroundColor)
+        #else
+        Color(uiColor: .systemBackground)
+        #endif
+    }
 }
 
 // MARK: - Page
@@ -38,7 +47,7 @@ struct Page<Content: View>: View {
             .padding(.bottom, 60)
             .frame(maxWidth: .infinity)
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(Design.background)
         .onAppear { withAnimation(.easeOut(duration: 0.35)) { appeared = true } }
     }
 }
