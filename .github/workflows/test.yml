@@ -1,0 +1,28 @@
+# Builds the app and runs the tests on every pull request, and keeps pictures of the reader to look at.
+name: Test
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Test
+        run: swift test
+      - name: Pictures of the reader
+        env:
+          NIGHTSTAND_LIBRARY: ${{ runner.temp }}/library
+          NIGHTSTAND_READER_SHOTS: ${{ runner.temp }}/shots
+        run: swift test --filter testReaderPictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reader-pictures
+          path: ${{ runner.temp }}/shots
+      - name: Release build
+        run: scripts/build-app.sh

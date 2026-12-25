@@ -84,6 +84,13 @@ final class AppModel {
         didSet { UserDefaults.standard.set(viewMode.rawValue, forKey: "viewMode") }
     }
 
+    /// The book to open in a reader window; the main window opens it and clears this.
+    var readerRequest: BookID?
+    /// Highlights to go to, by book, picked up by the book's reader window.
+    var readerJumps: [UUID: Highlight] = [:]
+    /// The books being read, so their places are saved when the app quits.
+    @ObservationIgnored var openReaders: [UUID: ReaderModel] = [:]
+
     private var anchor: UUID?
 
     init() {
@@ -243,6 +250,7 @@ final class AppModel {
                   let window = event.window, window.isKeyWindow, window.attachedSheet == nil,
                   window.sheetParent == nil, !(window is NSPanel),
                   window.identifier?.rawValue.localizedCaseInsensitiveContains("settings") != true,
+                  window.identifier?.rawValue.localizedCaseInsensitiveContains("reader") != true,
                   !(window.firstResponder is NSText), !self.selection.isEmpty,
                   !self.showQuickFind else { return event }
             withAnimation(.snappy) { self.selection = [] }
@@ -711,12 +719,23 @@ final class AppModel {
         }
     }
 
-    func open(_ book: Book) {
+    /// Opens a book in the reader, at a highlight when one is given. A format Nightstand can't show opens in the
+    /// Mac's app for it.
+    func open(_ book: Book, at highlight: Highlight? = nil) {
         guard book.hasFile else {
             activity.flash("There's no file for “\(book.title)”", detail: "Add its file to read it. Your rating and notes stay.")
             return
         }
-        NSWorkspace.shared.open(store.fileURL(for: book))
+        guard ReaderFile.canRead(book.format) else { return openOutside(book) }
+        if let highlight { readerJumps[book.id] = highlight }
+        readerRequest = BookID(id: book.id)
+    }
+
+    /// Opens a book in whichever app the Mac uses for its format.
+    func openOutside(_ book: Book) {
+        if !NSWorkspace.shared.open(store.fileURL(for: book)) {
+            activity.flash("No app on this Mac opens \(book.format.label) files")
+        }
     }
 
     func reveal(_ ids: Set<UUID>) {

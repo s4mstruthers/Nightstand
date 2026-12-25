@@ -190,6 +190,8 @@ struct ReadingCard: View {
         }
         .buttonStyle(PressableStyle())
         .card(padding: 14, lifts: true)
+        .simultaneousGesture(TapGesture(count: 2).onEnded { app.open(book) })
+        .help("Double-click to carry on reading")
         .contextMenu { BookMenu(ids: [book.id]) }
     }
 
@@ -197,7 +199,7 @@ struct ReadingCard: View {
         let parts = [book.readingTimeText.map { "\($0) read" },
                      book.lastRead.map { "Last read \($0.formatted(.relative(presentation: .named)))" }]
             .compactMap { $0 }
-        return parts.isEmpty ? "Not synced from an e-reader yet" : parts.joined(separator: "\n")
+        return parts.isEmpty ? "Not opened yet" : parts.joined(separator: "\n")
     }
 }
 
@@ -227,6 +229,7 @@ struct ShelfBook: View {
         .buttonStyle(PressableStyle())
         .animation(.spring(duration: 0.3, bounce: 0.35), value: hovering)
         .onHover { hovering = $0 }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { if book.hasFile { app.open(book) } })
         .contextMenu { BookMenu(ids: [book.id]) }
     }
 }

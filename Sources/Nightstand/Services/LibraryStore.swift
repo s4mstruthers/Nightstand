@@ -320,6 +320,15 @@ final class LibraryStore {
                 book.isbn = book.isbn ?? other.isbn
                 book.progress = [book.progress, other.progress].compactMap { $0 }.max()
                 book.readingSeconds = [book.readingSeconds, other.readingSeconds].compactMap { $0 }.max()
+                // A place only means something in the same file, but the time was spent either way.
+                if let reader = other.reader {
+                    if book.reader == nil, book.format == other.format, book.fileSize == other.fileSize {
+                        book.reader = reader
+                    } else {
+                        book.reader = book.reader ?? ReaderRecord()
+                        book.reader?.seconds += reader.seconds
+                    }
+                }
                 book.lastRead = [book.lastRead, other.lastRead].compactMap { $0 }.max()
                 book.dateStarted = [book.dateStarted, other.dateStarted].compactMap { $0 }.min()
                 book.dateFinished = book.dateFinished ?? other.dateFinished
