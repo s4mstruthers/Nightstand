@@ -86,6 +86,8 @@ private struct ReaderPages: View {
     @State private var preferences = ReaderPreferences.shared
     @State private var showControls = true
     @State private var sheet: Sheet?
+    /// Opening the page is taking long enough to say so.
+    @State private var isSlow = false
     /// Where the slider is being dragged to, before it's let go.
     @State private var dragging: Double?
 
@@ -95,6 +97,7 @@ private struct ReaderPages: View {
         ZStack {
             Color(rgb: colors.background).ignoresSafeArea()
             pages
+            if isSlow { ProgressView().controlSize(.large) }
             // Kept in view while reading, in the space the controls leave.
             if !showControls {
                 Text(reader.pageText)
@@ -121,6 +124,20 @@ private struct ReaderPages: View {
         .onAppear {
             reader.pageTapped = { showControls.toggle() }
             apply()
+            #if DEBUG
+            // For screenshots: -readerSheet appearance, or navigator.
+            switch UserDefaults.standard.string(forKey: "readerSheet") {
+            case "appearance": sheet = .appearance
+            case "navigator": sheet = .navigator
+            default: break
+            }
+            #endif
+        }
+        .task(id: isLoading) {
+            isSlow = false
+            guard isLoading else { return }
+            try? await Task.sleep(for: .seconds(0.4))
+            if !Task.isCancelled { isSlow = true }
         }
         .onChange(of: preferences.settings) { apply() }
         .onChange(of: colorScheme) { apply() }
@@ -138,6 +155,8 @@ private struct ReaderPages: View {
             }
         }
     }
+
+    private var isLoading: Bool { (reader as? WebReaderModel)?.isLoading == true && reader.problem == nil }
 
     private func apply() {
         (reader as? WebReaderModel)?.apply(preferences.settings, systemDark: colorScheme == .dark)

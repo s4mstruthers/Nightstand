@@ -272,7 +272,7 @@ private struct ThoughtField: View {
     @Binding var text: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol)
                 .foregroundStyle(text.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.tint))
                 .frame(width: 20)

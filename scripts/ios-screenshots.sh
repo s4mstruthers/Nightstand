@@ -24,7 +24,10 @@ for device in "$@"; do
   # "The Drowned Bell", whose id the sample library always gives it.
   book="$(python3 -c 'import uuid; print(str(uuid.uuid5(uuid.NAMESPACE_URL, "The Drowned Bell")).upper())')"
   shoot book -page library -openBook "$book"
-  shoot reader -page library -openBook "$book" -openReader YES
+  # The simulator's first web page is slow to appear.
+  WAIT=25 shoot reader -page library -openBook "$book" -openReader YES
+  WAIT=10 shoot reader-appearance -page library -openBook "$book" -openReader YES -readerSheet appearance
+  WAIT=10 shoot reader-contents -page library -openBook "$book" -openReader YES -readerSheet navigator
   xcrun simctl ui "$device" appearance dark
   shoot home-dark -page home
   xcrun simctl shutdown "$device"

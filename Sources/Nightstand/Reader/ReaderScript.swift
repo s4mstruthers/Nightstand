@@ -164,7 +164,9 @@ enum ReaderScript {
     const spread = s.paged && !isImagePage && (s.columns === 2 || (s.columns === 0 && width * zoom >= 1080));
     const columns = spread ? 2 : 1;
     const perColumn = width / columns;
-    const margin = isImagePage ? 0 : Math.max(s.minimumMargin / zoom, (perColumn - s.lineLength) / 2);
+    // Margins that suit a window take too much of a phone.
+    const narrow = touch ? Math.min(1, width * zoom / 700) : 1;
+    const margin = isImagePage ? 0 : Math.max(s.minimumMargin * narrow / zoom, (perColumn - s.lineLength) / 2);
     // Asked for by width, as WebKit doesn't split a box into columns when told to make just one. The browser
     // widens the columns to fill the page, so a hair less than the exact width gives the right number of them.
     const columnWidth = Math.max(40, perColumn - margin * 2 - 1);
