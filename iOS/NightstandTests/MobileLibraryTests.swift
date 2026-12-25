@@ -128,12 +128,15 @@ final class MobileLibraryTests: XCTestCase {
         XCTAssertEqual(saved.status, .reading)
     }
 
+    private struct TimedOut: Error {}
+
     @MainActor
     private func wait(_ condition: () -> Bool) async throws {
-        for _ in 0..<200 {
+        // A build machine's simulator can take most of a minute to start its first web page.
+        for _ in 0..<1200 {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(100))
         }
-        XCTFail("Timed out")
+        throw TimedOut()
     }
 }
