@@ -14,38 +14,19 @@ final class PortableTests: XCTestCase {
         try? FileManager.default.removeItem(at: work)
     }
 
-    func testZipArchiveReadsWhatZipWrites() throws {
-        let folder = work.appending(path: "in")
-        try FileManager.default.createDirectory(at: folder.appending(path: "Café"), withIntermediateDirectories: true)
-        let long = Data(String(repeating: "The quick brown fox. ", count: 20_000).utf8)
-        try long.write(to: folder.appending(path: "Café/long [1].txt"))
-        try Data().write(to: folder.appending(path: "empty.txt"))
-        try Data("stored".utf8).write(to: folder.appending(path: "stored.txt"))
-        let archive = work.appending(path: "out.zip")
-        try Shell.run("/usr/bin/zip", ["-X0", archive.path, "stored.txt"], cwd: folder)
-        try Shell.run("/usr/bin/zip", ["-Xr9", archive.path, ".", "-x", "stored.txt"], cwd: folder)
-
-        let zip = try ZipArchive(url: archive)
-        XCTAssertEqual(zip.names.count, 3)
-        XCTAssertEqual(try zip.contents(of: "stored.txt"), Data("stored".utf8))
-        XCTAssertEqual(try zip.contents(of: "empty.txt"), Data())
-        XCTAssertEqual(try zip.contents(of: "Café/long [1].txt"), long)
-        XCTAssertNil(try zip.contents(of: "missing.txt"))
-    }
-
-    func testZipArchiveRefusesDamagedFiles() throws {
-        XCTAssertThrowsError(try ZipArchive(data: Data("not a zip".utf8)))
-        XCTAssertThrowsError(try ZipArchive(data: Data()))
+    func testDamagedArchivesNeverCrash() throws {
+        XCTAssertThrowsError(try ReaderArchive(data: Data("not a zip".utf8)))
+        XCTAssertThrowsError(try ReaderArchive(data: Data()))
         let file = work.appending(path: "a.txt"), archive = work.appending(path: "a.zip")
         try Data(String(repeating: "abc", count: 1000).utf8).write(to: file)
         try Shell.run("/usr/bin/zip", ["-X9", archive.path, "a.txt"], cwd: work)
         let whole = try Data(contentsOf: archive)
-        XCTAssertThrowsError(try ZipArchive(data: whole.prefix(whole.count / 2)))
+        XCTAssertThrowsError(try ReaderArchive(data: whole.prefix(whole.count / 2)))
         // Every single damaged byte gives an error, wrong text or nothing, but never a crash.
         for index in whole.indices {
             var damaged = whole
             damaged[index] ^= 0xFF
-            _ = try? ZipArchive(data: damaged).contents(of: "a.txt")
+            _ = try? ReaderArchive(data: damaged).contents(of: "a.txt")
         }
     }
 

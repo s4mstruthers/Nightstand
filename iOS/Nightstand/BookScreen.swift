@@ -1,5 +1,4 @@
 import PhotosUI
-import QuickLook
 import SwiftUI
 
 /// Everything about one book: open it, rate it, write about it, and change its details.
@@ -28,10 +27,6 @@ private struct BookDetails: View {
     @State private var pickedCover: PhotosPickerItem?
     @State private var summaryExpanded = false
     @State private var shareable: URL?
-    @State private var previewing: URL?
-
-    /// Formats iOS can show by itself.
-    private var hasPreview: Bool { book.format == .pdf || book.format == .txt }
 
     var body: some View {
         ScrollView {
@@ -76,7 +71,6 @@ private struct BookDetails: View {
                 if let data = try? await item.loadTransferable(type: Data.self) { model.store.setCover(data, for: book.id) }
             }
         }
-        .quickLookPreview($previewing)
         .confirmationDialog("Delete “\(book.title)”?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete Book", role: .destructive) {
                 dismiss()
@@ -126,16 +120,24 @@ private struct BookDetails: View {
 
     @ViewBuilder
     private var openButtons: some View {
-        if let shareable {
+        if book.hasFile {
             HStack(spacing: 10) {
-                if hasPreview {
-                    Button("Open", systemImage: "book") { previewing = shareable }.buttonStyle(.borderedProminent)
+                if MobileModel.canRead(book) {
+                    Button(book.reader?.place == nil ? "Read" : "Continue Reading", systemImage: "book") { model.read(book) }
+                        .buttonStyle(.borderedProminent)
                 }
-                ShareLink(item: shareable) { Label("Open in Another App", systemImage: "square.and.arrow.up") }
+                if let shareable {
+                    ShareLink(item: shareable) {
+                        // Named in full only when it's the one way to open the book.
+                        if MobileModel.canRead(book) { Label("Share", systemImage: "square.and.arrow.up").labelStyle(.iconOnly) } else {
+                            Label("Open in Another App", systemImage: "square.and.arrow.up")
+                        }
+                    }
                     .buttonStyle(.bordered)
+                }
             }
             .controlSize(.large)
-        } else if !book.hasFile {
+        } else {
             Text("You've read this without a file. Add its file and it joins this book.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
@@ -207,8 +209,13 @@ private struct BookDetails: View {
                                 Text(text).font(.system(.body, design: .serif)).italic()
                                     .padding(.leading, 12)
                                     .overlay(alignment: .leading) {
-                                        Capsule().fill(.yellow.opacity(0.7)).frame(width: 3)
+                                        Capsule().fill(highlight.highlightColor.swatch).frame(width: 3)
                                     }
+                                if highlight.isFromReader, MobileModel.canRead(book) {
+                                    Button("Show in Book") { model.read(book, at: highlight) }
+                                        .font(.footnote)
+                                        .padding(.leading, 12)
+                                }
                             }
                             if let note = highlight.note {
                                 Label(note, systemImage: "text.bubble").font(.callout).foregroundStyle(.secondary)

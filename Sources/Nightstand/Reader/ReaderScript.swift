@@ -25,6 +25,8 @@ enum ReaderScript {
   let page = 0, pages = 1, width = 0, height = 0, rightToLeft = false;
   let textNodes = null, total = 0;
   let isImagePage = false;
+  let declaredViewport = '';    // the size the publisher gave the page, for a fixed layout
+  const touch = 'ontouchstart' in window;
   let fixed = null;             // {width, height} of a page whose layout the publisher fixed
 
   const root = () => document.documentElement;
@@ -142,7 +144,7 @@ enum ReaderScript {
 
   /// The page size a fixed-layout chapter declares, in its viewport.
   function fixedSize() {
-    const content = (document.querySelector('meta[name="viewport"]') || { getAttribute: () => '' }).getAttribute('content') || '';
+    const content = declaredViewport;
     const w = /width\s*=\s*([\d.]+)/.exec(content), h = /height\s*=\s*([\d.]+)/.exec(content);
     return w && h ? { width: Number(w[1]), height: Number(h[1]) } : null;
   }
@@ -483,6 +485,34 @@ enum ReaderScript {
 
   // MARK: Events
 
+  /// Swiping sideways turns the page. When scrolling, pulling past the end or the start goes to the next chapter
+  /// or the one before.
+  function listenForSwipes() {
+    let from = null;
+    document.addEventListener('touchstart', event => {
+      const point = event.touches[0];
+      // More than one finger, or words being selected, is something else.
+      from = event.touches.length === 1 && window.getSelection().isCollapsed
+        ? { x: point.clientX, y: point.clientY, time: Date.now(), top: window.scrollY <= 1, bottom: atEnd() } : null;
+    }, { passive: true });
+    document.addEventListener('touchend', event => {
+      if (!from || !settings || !window.getSelection().isCollapsed) return;
+      const point = event.changedTouches[0], x = point.clientX - from.x, y = point.clientY - from.y;
+      if (settings.paged) {
+        if (Math.abs(x) > 30 && Math.abs(x) > Math.abs(y) * 1.5 && Date.now() - from.time < 900) {
+          turn((x < 0 ? 1 : -1) * (settings.rightToLeft ? -1 : 1));
+        }
+      } else if (Math.abs(y) > 90 && Math.abs(y) > Math.abs(x) * 1.5) {
+        if (y < 0 && from.bottom) post({ type: 'edge', direction: 1 });
+        else if (y > 0 && from.top) post({ type: 'edge', direction: -1 });
+      }
+      from = null;
+    });
+    // The handles at the ends of a selection are the system's, so moving them sends no touches here.
+    let changed = null;
+    document.addEventListener('selectionchange', () => { clearTimeout(changed); changed = setTimeout(reportSelection, 250); });
+  }
+
   function listen() {
     document.addEventListener('mouseup', () => setTimeout(reportSelection, 0));
     document.addEventListener('touchend', () => setTimeout(reportSelection, 50));
@@ -505,12 +535,12 @@ enum ReaderScript {
         post({ type: 'highlight', id: highlight.dataset.nsId, rect: screenRect(rects) || plainRect(highlight.getBoundingClientRect()) });
         return;
       }
-      post({ type: 'tap' });
-      if (!settings || !settings.paged || event.detail > 1) return;
-      const edge = Math.min(width * 0.14, 160);
-      if (event.clientX < edge) turn(settings.rightToLeft ? 1 : -1);
-      else if (event.clientX > width - edge) turn(settings.rightToLeft ? -1 : 1);
+      const edge = Math.min(width * (touch ? 0.2 : 0.14), 160);
+      const side = !settings || !settings.paged ? 0 : event.clientX < edge ? -1 : event.clientX > width - edge ? 1 : 0;
+      post({ type: 'tap', edge: side !== 0 });
+      if (side && event.detail <= 1) turn(settings.rightToLeft ? -side : side);
     });
+    if (touch) listenForSwipes();
 
     document.addEventListener('keydown', event => {
       if (!settings || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -615,6 +645,17 @@ enum ReaderScript {
 
   function ready() {
     if (!document.body) { post({ type: 'unreadable' }); return; }
+    let viewport = document.querySelector('meta[name="viewport"]');
+    declaredViewport = (viewport && viewport.getAttribute('content')) || '';
+    if (touch) {
+      // Without this a phone lays pages out for a desktop screen and shrinks them.
+      if (!viewport) {
+        viewport = document.createElementNS(XHTML, 'meta');
+        viewport.setAttribute('name', 'viewport');
+        (document.head || root()).appendChild(viewport);
+      }
+      viewport.setAttribute('content', 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no');
+    }
     listen();
     post({ type: 'ready' });
   }

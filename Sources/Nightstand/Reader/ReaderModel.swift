@@ -53,6 +53,9 @@ class ReaderModel {
 
     let bookID: UUID
     @ObservationIgnored let store: LibraryStore
+    /// Called when the middle of the page is tapped and there is nothing open for the tap to close. On iPhone and
+    /// iPad this shows and hides the controls.
+    @ObservationIgnored var pageTapped: () -> Void = {}
 
     var contents: [ContentsItem] = []
     /// The table of contents entry the reader is in.

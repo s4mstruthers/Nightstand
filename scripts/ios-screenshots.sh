@@ -17,13 +17,14 @@ for device in "$@"; do
   shoot() {
     local file="$1"; shift
     SIMCTL_CHILD_NIGHTSTAND_LIBRARY="$library" xcrun simctl launch --terminate-running-process "$device" "$ID" "$@" > /dev/null
-    sleep 8
+    sleep "${WAIT:-5}"
     xcrun simctl io "$device" screenshot "$OUT/$name-$file.png" 2> /dev/null
   }
   for page in home library discover settings; do shoot "$page" -page "$page"; done
   # "The Drowned Bell", whose id the sample library always gives it.
   book="$(python3 -c 'import uuid; print(str(uuid.uuid5(uuid.NAMESPACE_URL, "The Drowned Bell")).upper())')"
   shoot book -page library -openBook "$book"
+  shoot reader -page library -openBook "$book" -openReader YES
   xcrun simctl ui "$device" appearance dark
   shoot home-dark -page home
   xcrun simctl shutdown "$device"

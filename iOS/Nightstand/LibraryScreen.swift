@@ -113,6 +113,9 @@ struct BookActions: View {
     let book: Book
 
     var body: some View {
+        if MobileModel.canRead(book) {
+            Button("Read", systemImage: "book") { model.read(book) }
+        }
         Picker("Status", selection: Binding { book.status } set: { model.store.setStatus($0, for: [book.id]) }) {
             ForEach(ReadingStatus.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
         }

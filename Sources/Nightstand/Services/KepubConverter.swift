@@ -4,7 +4,11 @@ import Foundation
 ///
 /// Kobo's KEPUB renderer needs every sentence wrapped in a `koboSpan` with a stable id (used for reading
 /// position, highlights and statistics) and the body wrapped in two container divs.
-enum KepubConverter {
+enum KepubConverter {}
+
+// Converting needs the Mac's XML editing. The entities below are used wherever books are read.
+#if os(macOS)
+extension KepubConverter {
     private static let skipped: Set<String> = ["script", "style", "pre", "audio", "video", "svg", "math"]
     private static let blocks: Set<String> = ["p", "ol", "ul", "table", "h1", "h2", "h3", "h4", "h5", "h6"]
 
@@ -94,7 +98,10 @@ enum KepubConverter {
         if !current.isEmpty { result.append(current) }
         return result
     }
+}
+#endif
 
+extension KepubConverter {
     /// XHTML allows HTML's named entities, but an XML parser without the DTD does not know them.
     static func replaceNamedEntities(_ source: String) -> String {
         guard source.contains("&") else { return source }

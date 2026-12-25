@@ -90,4 +90,50 @@ final class MobileLibraryTests: XCTestCase {
         XCTAssertEqual(store.books.map(\.title), ["Paper"])
         XCTAssertEqual(store.books.map(\.hasCover), [true])
     }
+
+    /// Opens a book in the reader on a real page: laid out for the phone's own width, turned, bookmarked, saved.
+    @MainActor
+    func testReadsAndKeepsThePlace() async throws {
+        let text = (1...400).map { "Line \($0) of a book long enough to fill several pages." }.joined(separator: "\n\n")
+        let url = work.appending(path: "Long.txt")
+        try Data(text.utf8).write(to: url)
+        let root = work.appending(path: "Library")
+        let store = LibraryStore(root: root, activity: ActivityCenter())
+        await store.importFiles([url])
+        let book = try XCTUnwrap(store.books.first)
+        let publication = try ReaderPublication.open(store.fileURL(for: book), format: book.format)
+        let reader = WebReaderModel(book: book, publication: publication, store: store, settings: ReaderSettings(), systemDark: false)
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+        window.rootViewController = UIViewController()
+        reader.webView.frame = window.bounds
+        window.rootViewController?.view.addSubview(reader.webView)
+        window.isHidden = false
+
+        try await wait { !reader.isLoading && reader.pageText.hasPrefix("Page 1 of") }
+        let width = try await reader.webView.evaluateJavaScript("window.innerWidth") as? Double
+        XCTAssertEqual(try XCTUnwrap(width) * reader.webView.pageZoom, 390, accuracy: 3)
+        reader.turn(1)
+        try await wait { reader.pageText.hasPrefix("Page 2 of") }
+        XCTAssertGreaterThan(reader.progress, 0)
+        reader.toggleBookmark()
+        reader.close()
+        store.saveNow()
+
+        let saved = try XCTUnwrap(LibraryStore(root: root, activity: ActivityCenter()).books.first)
+        XCTAssertGreaterThan(try XCTUnwrap(saved.reader?.place).offset, 0)
+        XCTAssertEqual(saved.reader?.bookmarks.count, 1)
+        XCTAssertEqual(saved.status, .reading)
+    }
+
+    @MainActor
+    private func wait(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTFail("Timed out")
+    }
 }

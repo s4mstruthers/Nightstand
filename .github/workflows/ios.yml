@@ -1,45 +1,54 @@
-# Checks every pull request: the Mac app still builds and passes its tests, the iPhone and iPad app does too,
-# and screenshots of it are attached to the run.
-name: Checks
+# Checks the iPhone and iPad app on every pull request, and keeps screenshots of it to look at. The Mac app has
+# its own checks in test.yml.
+name: iOS
 on:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: checks-${{ github.ref }}
+  group: ios-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  mac:
+  test:
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Test
-        run: swift test
-      # Release builds check types more strictly in places, and a release tag is too late to find out.
-      - name: Release build
-        run: swift build -c release
-  ios:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Choose simulators
-        run: |
-          xcodebuild -version
-          pick() { xcrun simctl list devices available | grep -E "^ +$1" | tail -1 | grep -oE '[0-9A-F]{8}-[0-9A-F-]{27}'; }
-          echo "PHONE=$(pick 'iPhone 1[67] Pro \(')" >> "$GITHUB_ENV"
-          echo "PAD=$(pick 'iPad Pro 1[13]-inch')" >> "$GITHUB_ENV"
       - name: Test
         run: |
           set -o pipefail
-          xcodebuild test -project iOS/Nightstand.xcodeproj -scheme Nightstand -destination "id=$PHONE" \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO | grep -vE '^    (cd|export|/Applications|builtin)'
+          phone=$(scripts/ios-simulator.sh 'iPhone 1[67] Pro \(')
+          xcodebuild test -project iOS/Nightstand.xcodeproj -scheme Nightstand -destination "id=$phone" \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO | grep -E 'error:|warning: [^U]|Test (Case|Suite)|\*\*|failed'
+  screenshots:
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ['iPhone 1[67] Pro \(', 'iPad Pro 1[13]-inch']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          xcodebuild build -quiet -project iOS/Nightstand.xcodeproj -scheme Nightstand \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
+      - name: Screenshots
+        run: |
+          scripts/ios-screenshots.sh build/Build/Products/Debug-iphonesimulator/Nightstand.app screenshots \
+            "$(scripts/ios-simulator.sh '${{ matrix.device }}')"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ strategy.job-index }}
+          path: screenshots
+  device:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
       - name: Release build for devices
         run: |
           xcodebuild build -quiet -project iOS/Nightstand.xcodeproj -scheme Nightstand -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO
-      - name: Screenshots
-        run: scripts/ios-screenshots.sh build/Build/Products/Debug-iphonesimulator/Nightstand.app screenshots "$PHONE" "$PAD"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: screenshots
-          path: screenshots
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO

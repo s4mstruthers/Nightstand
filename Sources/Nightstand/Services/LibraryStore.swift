@@ -462,16 +462,18 @@ final class LibraryStore {
 
     /// Adds books to the library. Font files among them (loose, in folders or in zips) go to My Fonts instead.
     func importFiles(_ urls: [URL]) async {
-        var fonts: [String] = []
-        #if os(macOS)
         let fontFolder = FontLibrary.folder(in: root)
-        fonts = await Task.detached { (try? FontLibrary.importFiles(urls, into: fontFolder)) ?? [] }.value
+        let fonts = await Task.detached { (try? FontLibrary.importFiles(urls, into: fontFolder)) ?? [] }.value
         if !fonts.isEmpty {
             fontsVersion += 1
+            #if os(macOS)
+            let detail = "Find them on the Fonts page, ready to install on your Kobo."
+            #else
+            let detail = "Choose them under Appearance while you're reading."
+            #endif
             activity.flash(fonts.count == 1 ? "Added \(fonts[0]) to My Fonts" : "Added \(fonts.count) fonts to My Fonts",
-                           detail: "Find them on the Fonts page, ready to install on your Kobo.")
+                           detail: detail)
         }
-        #endif
         let files = await Task.detached { Ingest.expand(urls) }.value
         guard !files.isEmpty else {
             if fonts.isEmpty { activity.flash("No supported books or fonts found") }

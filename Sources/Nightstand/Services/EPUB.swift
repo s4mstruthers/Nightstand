@@ -228,8 +228,7 @@ enum EPUBReader {
         }
         return try Shell.run("/usr/bin/unzip", ["-p", archive.path, escaped], okCodes: [0, 1])
         #else
-        guard let data = try ZipArchive(url: archive).contents(of: path) else { throw Invalid() }
-        return data
+        return try ReaderArchive(archive).contents(of: path)
         #endif
     }
 
@@ -240,7 +239,7 @@ enum EPUBReader {
         guard let names = String(data: listing, encoding: .utf8) else { throw Invalid() }
         return names.split(separator: "\n").map(String.init)
         #else
-        return try ZipArchive(url: archive).names
+        return try ReaderArchive(archive).paths
         #endif
     }
 

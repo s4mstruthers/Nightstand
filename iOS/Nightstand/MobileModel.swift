@@ -24,11 +24,17 @@ enum ImportKind: Identifiable {
 
     var types: [UTType] {
         switch self {
-        case .books: Ingest.supportedExtensions.sorted().compactMap { UTType(filenameExtension: $0) } + [.epub]
+        case .books: Ingest.supportedExtensions.sorted().compactMap { UTType(filenameExtension: $0) } + [.epub, .font]
         case .folder: [.folder]
         case .goodreads: [.commaSeparatedText]
         }
     }
+}
+
+/// A book being read, and the highlight to open it at.
+struct OpenBook: Identifiable, Equatable {
+    let id: UUID
+    var highlight: Highlight?
 }
 
 /// Window state, and the actions the pages share.
@@ -48,6 +54,8 @@ final class MobileModel {
     var sort = BookSort(rawValue: UserDefaults.standard.string(forKey: "sort") ?? "") ?? .recent {
         didSet { UserDefaults.standard.set(sort.rawValue, forKey: "sort") }
     }
+    /// The book open in the reader, which covers everything else.
+    var reading: OpenBook?
     /// Set to open the file picker.
     var importing: ImportKind?
     /// A Goodreads export waiting for a choice about the books that aren't in the library.
@@ -61,7 +69,10 @@ final class MobileModel {
         store = LibraryStore(activity: activity)
         #if DEBUG
         // `-openBook <id>` opens straight to a book, for screenshots.
-        if let id = UserDefaults.standard.string(forKey: "openBook").flatMap(UUID.init(uuidString:)) { path = [id] }
+        if let id = UserDefaults.standard.string(forKey: "openBook").flatMap(UUID.init(uuidString:)) {
+            path = [id]
+            if UserDefaults.standard.bool(forKey: "openReader") { reading = OpenBook(id: id) }
+        }
         #endif
     }
 
@@ -109,6 +120,17 @@ final class MobileModel {
     func showInLibrary(_ book: Book) {
         show(.all)
         path = [book.id]
+    }
+
+    // MARK: Reading
+
+    /// Whether the reader can show the book. The Mac converts other formats with Calibre, which iOS doesn't have.
+    static func canRead(_ book: Book) -> Bool {
+        book.hasFile && [.epub, .kepub, .pdf, .txt, .fb2, .cbz].contains(book.format)
+    }
+
+    func read(_ book: Book, at highlight: Highlight? = nil) {
+        reading = OpenBook(id: book.id, highlight: highlight)
     }
 
     // MARK: Adding books

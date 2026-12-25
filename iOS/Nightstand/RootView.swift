@@ -11,6 +11,7 @@ struct RootView: View {
             if sizeClass == .compact { PhoneTabs() } else { PadSplit() }
         }
         .overlay(alignment: .bottom) { ActivityToast().padding(.bottom, sizeClass == .compact ? 60 : 20) }
+        .fullScreenCover(item: $model.reading) { ReaderScreen(open: $0) }
         .dropDestination(for: URL.self) { urls, _ in
             model.add(urls)
             return !urls.isEmpty

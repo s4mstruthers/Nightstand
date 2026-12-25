@@ -90,13 +90,16 @@ private struct ReadingStats: View {
     }
 }
 
-/// A book in progress: cover, title and how far along.
+/// A book in progress: cover, title and how far along. Tapping it carries on reading.
 private struct ReadingRow: View {
+    @Environment(MobileModel.self) private var model
     let book: Book
 
     var body: some View {
         let progress = book.progress ?? 0
-        NavigationLink(value: book.id) {
+        Button {
+            if MobileModel.canRead(book) { model.read(book) } else { model.path.append(book.id) }
+        } label: {
             HStack(spacing: 14) {
                 CoverView(book: book, maxPixel: 300, cornerRadius: 4)
                     .frame(width: 58)
@@ -123,7 +126,10 @@ private struct ReadingRow: View {
         }
         .buttonStyle(PressableStyle())
         .card(padding: 14)
-        .contextMenu { BookActions(book: book) }
+        .contextMenu {
+            Button("Show Details", systemImage: "info.circle") { model.path.append(book.id) }
+            BookActions(book: book)
+        }
     }
 }
 
