@@ -6,6 +6,9 @@ A modern, native Mac app for your e-book library. Organise your books, keep rati
 read, and send books to your e-reader — without the clutter.
 
 - **Library** — cover grid or list, search, sort, and browse by series, author, tag or reading status.
+- **Read your books** — double-click a book to read it. Turn pages or scroll, choose the theme, font (including
+  My Fonts), text size, spacing and margins, search, bookmark, highlight in five colours and write notes. Your
+  place is kept, and progress, reading time and highlights show up in the library and Journal.
 - **Your reading life** — star ratings, reading status, finish dates and free-form notes for every book.
 - **Edit details and covers** — title, authors, series, tags and more; drop an image on a book to change its cover.
 - **Send to your e-reader** — plug in a Kobo or Kindle and send books in one click. Other readers that mount
@@ -67,6 +70,27 @@ Nightstand converts EPUB to KEPUB itself. For other conversions (for example EPU
 uses Calibre's `ebook-convert` if Calibre is installed; otherwise those books are skipped with a message.
 Kindles released from 2024 onwards connect over MTP and do not appear as a drive on a Mac, so they cannot be
 used over USB.
+
+### Reading in Nightstand
+
+| Format | How it opens |
+| --- | --- |
+| EPUB, KEPUB, FB2, TXT, CBZ, PDF | Directly |
+| CBR | Unpacked with the `tar` that comes with macOS |
+| MOBI, AZW, AZW3 | Converted once with Calibre, if it is installed |
+| DjVu | In another app |
+
+Books protected by a shop (DRM) can't be opened. PDF pages keep their own colours and fonts. Scripts inside books
+never run, and a book's pages can't load anything from the internet.
+
+| Key | |
+| --- | --- |
+| → ← Space | Turn the page |
+| ⌘F | Search in the book |
+| ⌘D | Bookmark the page |
+| ⇧⌘H | Highlight the selection |
+| ⌘+ ⌘− | Text size |
+| ⌘[ | Back to where you were |
 
 ## AI assistants (MCP)
 

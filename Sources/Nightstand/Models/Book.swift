@@ -90,8 +90,10 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
     var lastRead: Date?
     /// Total time spent reading on the e-reader.
     var readingSeconds: Int?
-    /// Highlights and notes made on the e-reader.
+    /// Highlights and notes made on the e-reader, and in Nightstand's own reader.
     var highlights: [Highlight]?
+    /// The place, bookmarks and reading time from reading the book in Nightstand.
+    var reader: ReaderRecord?
 
     // File
     var format: BookFormat
@@ -130,19 +132,25 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-/// A passage highlighted, or a note written, on an e-reader.
+/// A passage highlighted, or a note written, on an e-reader or in Nightstand's reader.
 struct Highlight: Identifiable, Codable, Hashable, Sendable {
-    /// The e-reader's own id for it, so syncing again updates rather than duplicates.
+    /// The e-reader's own id for it, so syncing again updates rather than duplicates. Nightstand's start with
+    /// "nightstand-".
     var id: String
     var text: String?
     var note: String?
     var date: Date?
+    // Only for highlights made in Nightstand: the colour, and the place in the book (see `ReaderRecord`).
+    var color: String?
+    var chapter: Int?
+    var start: Int?
+    var end: Int?
 }
 
 extension Book {
     /// "3 h 20 min", or nil when nothing has been recorded.
     var readingTimeText: String? {
-        guard let readingSeconds, readingSeconds >= 60 else { return nil }
+        guard let readingSeconds = totalReadingSeconds, readingSeconds >= 60 else { return nil }
         let formatter = DateComponentsFormatter()
         formatter.allowedUnits = readingSeconds >= 3600 ? [.hour, .minute] : [.minute]
         formatter.unitsStyle = .short

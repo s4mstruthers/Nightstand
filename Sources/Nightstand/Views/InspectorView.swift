@@ -117,7 +117,18 @@ private struct BookInspector: View {
                     readingProgress(book)
                 }
 
-                actions(book)
+                VStack(spacing: 8) {
+                    if book.hasFile {
+                        Button { app.open(book) } label: {
+                            Label(book.reader?.place != nil && book.status == .reading ? "Continue Reading" : "Read",
+                                  systemImage: "book")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                    }
+                    actions(book)
+                }
 
                 section("Your Thoughts") {
                     VStack(spacing: 8) {
@@ -150,7 +161,7 @@ private struct BookInspector: View {
 
                 if let highlights = book.highlights, !highlights.isEmpty {
                     section("Highlights (\(highlights.count))") {
-                        HighlightList(highlights: highlights)
+                        HighlightList(book: book, highlights: highlights)
                     }
                 }
 
@@ -193,7 +204,7 @@ private struct BookInspector: View {
             ProgressView(value: progress)
                 .tint(book.status == .finished ? .green : .accentColor)
         }
-        .help("From your e-reader")
+        .help("From reading here and on your e-reader")
     }
 
     private func optionalText(_ keyPath: WritableKeyPath<Book, String?>) -> Binding<String> {
@@ -254,7 +265,6 @@ private struct BookInspector: View {
                           systemImage: "arrow.up.forward.app")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
             }
             Button {
                 app.editing = book
@@ -315,6 +325,8 @@ private struct BookInspector: View {
 }
 
 private struct HighlightList: View {
+    @Environment(AppModel.self) private var app
+    let book: Book
     let highlights: [Highlight]
     @State private var expanded = false
 
@@ -329,13 +341,20 @@ private struct HighlightList: View {
                             .italic()
                             .padding(.leading, 10)
                             .overlay(alignment: .leading) {
-                                Capsule().fill(Color.yellow.opacity(0.7)).frame(width: 3)
+                                Capsule().fill(highlight.highlightColor.swatch.opacity(0.8)).frame(width: 3)
                             }
                     }
                     if let note = highlight.note {
                         Label(note, systemImage: "text.bubble")
                             .font(.callout)
                             .foregroundStyle(.secondary)
+                    }
+                    if highlight.isFromReader, book.hasFile {
+                        Button("Show in Book") { app.open(book, at: highlight) }
+                            .buttonStyle(.plain)
+                            .font(.caption)
+                            .foregroundStyle(.tint)
+                            .padding(.leading, 10)
                     }
                 }
                 .textSelection(.enabled)

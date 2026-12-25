@@ -348,7 +348,10 @@ struct BookMenu: View {
         let single = ids.count == 1 ? ids.first.flatMap(app.store.book) : nil
 
         if let single, single.hasFile {
-            Button("Open", systemImage: "book") { app.open(single) }
+            Button("Read", systemImage: "book") { app.open(single) }
+            if ReaderFile.canRead(single.format) {
+                Button("Open in Another App", systemImage: "arrow.up.right.square") { app.openOutside(single) }
+            }
         } else if let single {
             Button("Add File…", systemImage: "doc.badge.plus") { app.chooseFile(for: single.id) }
         }

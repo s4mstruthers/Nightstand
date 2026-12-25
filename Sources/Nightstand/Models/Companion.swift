@@ -184,7 +184,7 @@ enum Insights {
             case .unread: stats.toRead += 1
             case .abandoned: break
             }
-            stats.secondsRead += book.readingSeconds ?? 0
+            stats.secondsRead += book.totalReadingSeconds ?? 0
             stats.highlights += book.highlights?.count ?? 0
             if book.rating > 0 { ratings.append(book.rating) }
         }

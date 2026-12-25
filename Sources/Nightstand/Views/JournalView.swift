@@ -122,7 +122,7 @@ private struct JournalEntry: View {
                                 .font(.system(.callout, design: .serif))
                                 .italic()
                                 .padding(.leading, 10)
-                                .overlay(alignment: .leading) { Capsule().fill(Color.yellow.opacity(0.75)).frame(width: 3) }
+                                .overlay(alignment: .leading) { Capsule().fill(highlight.highlightColor.swatch.opacity(0.8)).frame(width: 3) }
                         }
                         if let note = highlight.note {
                             Label(note, systemImage: "text.bubble").font(.callout).foregroundStyle(.secondary)
