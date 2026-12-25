@@ -43,10 +43,6 @@ jobs:
         run: |
           scripts/ios-screenshots.sh build/Build/Products/Debug-iphonesimulator/Nightstand.app screenshots \
             "$(scripts/ios-simulator.sh '${{ matrix.model }}')"
-      - name: Pictures in the log (temporary)
-        if: always()
-        run: |
-          cd screenshots && for f in *.png; do sips -s format jpeg -s formatOptions 55 -Z 1100 "$f" --out "$f.jpg" >/dev/null; echo "SHOT $f $(base64 -i "$f.jpg" | tr -d '\n')"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
