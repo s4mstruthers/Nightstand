@@ -113,11 +113,18 @@ private struct CandidateRow: View {
     @State private var expanded = false
 
     private var byline: String {
-        [candidate.authors.joined(separator: ", "),
-         candidate.series.map { series in candidate.seriesIndex.map { "\(series) #\(Book.formatIndex($0))" } ?? series },
-         candidate.published.map { String($0.prefix(4)) },
-         candidate.rating.map { String(format: "Goodreads %.2f", $0) }]
-            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        var parts: [String] = []
+        if !candidate.authors.isEmpty { parts.append(candidate.authors.joined(separator: ", ")) }
+        if let series = candidate.series {
+            if let index = candidate.seriesIndex {
+                parts.append("\(series) #\(Book.formatIndex(index))")
+            } else {
+                parts.append(series)
+            }
+        }
+        if let published = candidate.published { parts.append(String(published.prefix(4))) }
+        if let rating = candidate.rating { parts.append(String(format: "Goodreads %.2f", rating)) }
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
